@@ -26,3 +26,5 @@ jobs:
         run: pnpm check
       - name: Audit licenses and repository policy
         run: pnpm legal:licenses
+      - name: PostgreSQL migration integration
+        run: pnpm db:test

@@ -25,6 +25,9 @@
     "test:coverage": "vitest run --coverage --passWithNoTests",
     "build": "pnpm -r --if-present run build",
     "smoke:exports": "node scripts/smoke-exports.mjs",
+    "db:migrate": "node scripts/postgres.mjs migrate",
+    "db:check": "node scripts/postgres.mjs check",
+    "db:test": "node packages/store-postgres/tests/integration.mjs",
     "legal:licenses": "node scripts/check-governance.mjs --licenses",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm test:coverage && pnpm smoke:exports"
   },

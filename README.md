@@ -98,6 +98,11 @@ protocol → core / tools / model-router → runtime → testing / sdk
 или частично готовая реализация. Workspace-пакеты пока имеют версии `0.0.0`,
 остаются приватными и не опубликованы в npm.
 
+## PostgreSQL: подготовка Phase 2
+
+Добавлены версионированная схема, bootstrap и проверка совместимости миграций.
+Это ещё не durable RuntimeStore. См. [руководство PostgreSQL](packages/store-postgres/README.md).
+
 ## Документация
 
 - [Архитектура и зоны ответственности](docs/architecture/overview.md)

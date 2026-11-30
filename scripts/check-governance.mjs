@@ -23,6 +23,7 @@ const textExtensions = new Set([
   ".mts",
   ".ts",
   ".tsx",
+  ".sql",
   ".yaml",
   ".yml",
 ]);
