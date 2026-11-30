@@ -155,7 +155,14 @@ interface RuntimeStore {
 
 `IdempotencyClaim` is `claimed`, `in_flight`, `completed` with a JSON value, or
 `conflict`. The Phase 1 implementation returns defensive snapshots and serializes
-writes per session; it is not durable across process restart.
+writes per session; it is not durable across process restart. Session updates
+accept only `status` and `updatedAt`. Idempotency identity is the exact
+`(scope, key)` tuple, and only a valid JSON result may complete an in-flight
+claim. A rejected completion leaves the claim in flight.
+
+See [ADR-0008](../adr/0008-runtime-store-durability-contract.md) for the proposed
+durability contract and the reusable baseline store conformance suite. Durable
+checkpoints, leases, fencing, and restart recovery are not implemented yet.
 
 ## NDJSON and HTTP transport
 

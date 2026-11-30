@@ -1,4 +1,5 @@
 import {
+  JsonValueSchema,
   RuntimeEventSchema,
   SessionSchema,
   type JsonValue,
@@ -129,7 +130,9 @@ function assertNonNegativeInteger(name: string, value: number): void {
 }
 
 function assertNonEmpty(name: string, value: string): void {
-  if (!/\S/.test(value)) throw new TypeError(`${name} cannot be blank`);
+  if (typeof value !== "string" || !/\S/.test(value)) {
+    throw new TypeError(`${name} must be a non-blank string`);
+  }
 }
 
 function materializeEvents(
@@ -225,9 +228,17 @@ class InMemoryRuntimeStore implements RuntimeStore {
         current.lastEventCursor,
         events,
       );
+      if (
+        Object.keys(update).some(
+          (key) => key !== "status" && key !== "updatedAt",
+        )
+      ) {
+        throw new TypeError("Session update contains unsupported fields");
+      }
       const updated = SessionSchema.parse({
         ...current,
-        ...update,
+        status: update.status === undefined ? current.status : update.status,
+        updatedAt: update.updatedAt,
         version: current.version + 1,
         lastEventCursor: current.lastEventCursor + materialized.length,
       });
@@ -292,7 +303,7 @@ class InMemoryRuntimeStore implements RuntimeStore {
     assertNonEmpty("scope", scope);
     assertNonEmpty("key", key);
     assertNonEmpty("fingerprint", fingerprint);
-    const composite = `${scope}\0${key}`;
+    const composite = JSON.stringify([scope, key]);
     const stored = this.#idempotency.get(composite);
     if (stored && stored.fingerprint !== fingerprint) {
       return { status: "conflict" };
@@ -312,7 +323,7 @@ class InMemoryRuntimeStore implements RuntimeStore {
   ): Promise<void> {
     assertNonEmpty("scope", scope);
     assertNonEmpty("key", key);
-    const composite = `${scope}\0${key}`;
+    const composite = JSON.stringify([scope, key]);
     const stored = this.#idempotency.get(composite);
     if (stored?.status !== "in_flight") {
       throw new IdempotencyStateError(
@@ -322,7 +333,7 @@ class InMemoryRuntimeStore implements RuntimeStore {
     this.#idempotency.set(composite, {
       status: "completed",
       fingerprint: stored.fingerprint,
-      value: snapshot(value),
+      value: snapshot(JsonValueSchema.parse(value)),
     });
   }
 }
