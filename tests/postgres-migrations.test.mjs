@@ -27,7 +27,10 @@ test("migration history is contiguous and content-addressed", () => {
   assert.match(script, /\\if :apply_migration/);
   assert.match(script, /COMMIT;\n$/);
   assert.throws(() => {
-    buildMigrationScript([{ ...migrations[0], checksum: "0".repeat(64) }], "migrate");
+    buildMigrationScript(
+      [{ ...migrations[0], checksum: "0".repeat(64) }],
+      "migrate",
+    );
   });
 });
 

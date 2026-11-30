@@ -50,9 +50,13 @@ export function buildMigrationScript(migrations, mode) {
 
   const known = migrations.map(
     ({ version, name, checksum }) =>
-      "(version = " + version +
-      " AND filename = '" + name +
-      "' AND checksum = '" + checksum + "')",
+      "(version = " +
+      version +
+      " AND filename = '" +
+      name +
+      "' AND checksum = '" +
+      checksum +
+      "')",
   );
   const sql = [
     mode === "check" ? "BEGIN READ ONLY;" : "BEGIN;",
@@ -64,7 +68,9 @@ export function buildMigrationScript(migrations, mode) {
   if (mode === "migrate") {
     sql.push(
       "CREATE SCHEMA IF NOT EXISTS remcod_runtime;",
-      "CREATE TABLE IF NOT EXISTS " + ledger + " (" +
+      "CREATE TABLE IF NOT EXISTS " +
+        ledger +
+        " (" +
         "version integer PRIMARY KEY CHECK (version > 0)," +
         "filename text NOT NULL UNIQUE," +
         "checksum text NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$')," +
@@ -73,28 +79,46 @@ export function buildMigrationScript(migrations, mode) {
   }
   sql.push(
     "DO $guard$ BEGIN",
-    "IF EXISTS (SELECT 1 FROM " + ledger + " WHERE NOT (" +
-      known.join(" OR ") + ")) OR " +
-      "(SELECT count(*) <> COALESCE(max(version), 0) FROM " + ledger + ")",
+    "IF EXISTS (SELECT 1 FROM " +
+      ledger +
+      " WHERE NOT (" +
+      known.join(" OR ") +
+      ")) OR " +
+      "(SELECT count(*) <> COALESCE(max(version), 0) FROM " +
+      ledger +
+      ")",
     "THEN RAISE EXCEPTION 'Incompatible PostgreSQL migration history'; END IF;",
     "END $guard$;",
   );
   if (mode === "migrate") {
     for (const { version, name, checksum, sql: body } of migrations) {
       sql.push(
-        "SELECT NOT EXISTS (SELECT 1 FROM " + ledger +
-          " WHERE version = " + version + ") AS apply_migration \\gset",
+        "SELECT NOT EXISTS (SELECT 1 FROM " +
+          ledger +
+          " WHERE version = " +
+          version +
+          ") AS apply_migration \\gset",
         "\\if :apply_migration",
         body,
-        "INSERT INTO " + ledger + " (version, filename, checksum) VALUES (" +
-          version + ", '" + name + "', '" + checksum + "');",
+        "INSERT INTO " +
+          ledger +
+          " (version, filename, checksum) VALUES (" +
+          version +
+          ", '" +
+          name +
+          "', '" +
+          checksum +
+          "');",
         "\\endif",
       );
     }
   }
   sql.push(
     "DO $guard$ BEGIN",
-    "IF (SELECT count(*) FROM " + ledger + ") <> " + migrations.length +
+    "IF (SELECT count(*) FROM " +
+      ledger +
+      ") <> " +
+      migrations.length +
       " THEN RAISE EXCEPTION 'PostgreSQL schema upgrade required'; END IF;",
     "END $guard$;",
     "COMMIT;",
@@ -143,7 +167,9 @@ function main(args) {
     flags.length > 1 ||
     (flags.length === 1 && flags[0] !== "--compose")
   ) {
-    throw new Error("Usage: node scripts/postgres.mjs migrate|check [--compose]");
+    throw new Error(
+      "Usage: node scripts/postgres.mjs migrate|check [--compose]",
+    );
   }
   const migrations = loadMigrations();
   executeSql(buildMigrationScript(migrations, mode), {
@@ -152,7 +178,10 @@ function main(args) {
   console.log("PostgreSQL schema verified at version " + migrations.length);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
