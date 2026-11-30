@@ -51,7 +51,6 @@ function transitionEvent(id: string): NewEvent<"session.status_changed"> {
   };
 }
 
-
 function invalidEvent(): NewEvent {
   return {
     ...transitionEvent("invalid"),
@@ -94,9 +93,8 @@ export function registerRuntimeStoreConformance(
 
       expect(created).toMatchObject({ version: 0, lastEventCursor: 1 });
       const page = await store.readEvents({ sessionId: initial.id });
-      expect(page.events.map(({ cursor, type }) => ({ cursor, type }))).toEqual([
-        { cursor: 1, type: "session.created" },
-      ]);
+      const events = page.events.map(({ cursor, type }) => ({ cursor, type }));
+      expect(events).toEqual([{ cursor: 1, type: "session.created" }]);
 
       (created as { status: string }).status = "failed";
       expect((await store.getSession(initial.id))?.status).toBe("idle");
@@ -122,16 +120,14 @@ export function registerRuntimeStoreConformance(
         ),
       ]);
 
-      expect(writes.filter(({ status }) => status === "fulfilled")).toHaveLength(
-        1,
-      );
+      const successful = writes.filter(({ status }) => status === "fulfilled");
+      expect(successful).toHaveLength(1);
       const rejected = writes.find(({ status }) => status === "rejected");
       expect(rejected).toMatchObject({
         reason: expect.any(VersionConflictError),
       });
-      expect(
-        (await store.readEvents({ sessionId: initial.id })).events,
-      ).toHaveLength(2);
+      const page = await store.readEvents({ sessionId: initial.id });
+      expect(page.events).toHaveLength(2);
     });
 
     it("uses exclusive cursors and rejects cursor conflicts", async () => {
@@ -155,22 +151,17 @@ export function registerRuntimeStoreConformance(
     it("atomically claims idempotency and preserves completed null as a value", async () => {
       const store = await makeStore();
       const claims = await Promise.all([
-        store.claimIdempotency("scope", "key", "fingerprint-a"),
-        store.claimIdempotency("scope", "key", "fingerprint-a"),
+        store.claimIdempotency("scope", "key", "fp-a"),
+        store.claimIdempotency("scope", "key", "fp-a"),
       ]);
 
       expect(claims).toContainEqual({ status: "claimed" });
       expect(claims).toContainEqual({ status: "in_flight" });
       await store.completeIdempotency("scope", "key", null);
-      expect(
-        await store.claimIdempotency("scope", "key", "fingerprint-a"),
-      ).toEqual({
-        status: "completed",
-        value: null,
-      });
-      expect(
-        await store.claimIdempotency("scope", "key", "fingerprint-b"),
-      ).toEqual({ status: "conflict" });
+      const cached = await store.claimIdempotency("scope", "key", "fp-a");
+      expect(cached).toEqual({ status: "completed", value: null });
+      const conflict = await store.claimIdempotency("scope", "key", "fp-b");
+      expect(conflict).toEqual({ status: "conflict" });
     });
 
     it("rejects a zero page limit so event iteration cannot stall", async () => {
@@ -208,27 +199,25 @@ export function registerRuntimeStoreConformance(
       await expect(
         store.completeIdempotency("scope", "key", null),
       ).rejects.toBeInstanceOf(IdempotencyStateError);
-      await store.claimIdempotency("scope", "key", "fingerprint");
+      await store.claimIdempotency("scope", "key", "fp");
       await expect(
         store.completeIdempotency("scope", "key", Number.NaN),
       ).rejects.toThrow();
-      expect(
-        await store.claimIdempotency("scope", "key", "fingerprint"),
-      ).toEqual({ status: "in_flight" });
+      const pending = await store.claimIdempotency("scope", "key", "fp");
+      expect(pending).toEqual({ status: "in_flight" });
       await store.completeIdempotency("scope", "key", { nested: [1] });
       await expect(
         store.completeIdempotency("scope", "key", null),
       ).rejects.toBeInstanceOf(IdempotencyStateError);
-      const claim = await store.claimIdempotency("scope", "key", "fingerprint");
+      const claim = await store.claimIdempotency("scope", "key", "fp");
       expect(claim).toEqual({
         status: "completed",
         value: { nested: [1] },
       });
       if (claim.status !== "completed") throw new Error("Missing result");
       (claim.value as { nested: number[] }).nested.push(2);
-      expect(
-        await store.claimIdempotency("scope", "key", "fingerprint"),
-      ).toEqual({
+      const again = await store.claimIdempotency("scope", "key", "fp");
+      expect(again).toEqual({
         status: "completed",
         value: { nested: [1] },
       });
@@ -260,17 +249,15 @@ export function registerRuntimeStoreConformance(
         version: 0,
         lastEventCursor: 1,
       });
-      expect(
-        (await store.readEvents({ sessionId: second.id })).events,
-      ).toHaveLength(1);
+      const secondPage = await store.readEvents({ sessionId: second.id });
+      expect(secondPage.events).toHaveLength(1);
     });
 
     it("rejects a malformed create event without leaving a session", async () => {
       const store = await makeStore();
       const initial = session();
-      await expect(
-        store.createSession(initial, invalidEvent()),
-      ).rejects.toThrow();
+      const creation = store.createSession(initial, invalidEvent());
+      await expect(creation).rejects.toThrow();
       expect(await store.getSession(initial.id)).toBeNull();
       expect(await store.readEvents({ sessionId: initial.id })).toEqual({
         events: [],
@@ -301,7 +288,8 @@ export function registerRuntimeStoreConformance(
         ),
       ).rejects.toThrow();
       expect(await store.getSession(initial.id)).toEqual(before);
-      expect(await store.readEvents({ sessionId: initial.id })).toEqual(history);
+      const after = await store.readEvents({ sessionId: initial.id });
+      expect(after).toEqual(history);
       expect(
         await store.compareAndSetSession(
           initial.id,
@@ -320,9 +308,8 @@ export function registerRuntimeStoreConformance(
         id: createId("SessionId", "other"),
         updatedAt: NOW,
       };
-      await expect(
-        store.compareAndSetSession(initial.id, 0, update, []),
-      ).rejects.toThrow();
+      const write = store.compareAndSetSession(initial.id, 0, update, []);
+      await expect(write).rejects.toThrow();
       expect(await store.getSession(initial.id)).toEqual(before);
       expect(await store.getSession(update.id)).toBeNull();
     });
@@ -341,10 +328,10 @@ export function registerRuntimeStoreConformance(
           transitionEvent("batch-b-2"),
         ]),
       ]);
-      expect(writes.filter(({ status }) => status === "fulfilled")).toHaveLength(
-        1,
-      );
-      expect(writes.find(({ status }) => status === "rejected")).toMatchObject({
+      const successful = writes.filter(({ status }) => status === "fulfilled");
+      expect(successful).toHaveLength(1);
+      const rejected = writes.find(({ status }) => status === "rejected");
+      expect(rejected).toMatchObject({
         reason: expect.any(CursorConflictError),
       });
       const firstPage = await store.readEvents({
