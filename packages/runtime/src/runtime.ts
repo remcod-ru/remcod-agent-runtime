@@ -399,6 +399,7 @@ class DefaultAgentRuntime implements AgentRuntime {
   readonly #policy: PolicyEngine | undefined;
   readonly #approvals: ApprovalLedger | undefined;
   readonly #active = new Map<SessionId, ActiveRun>();
+  readonly #cancellations = new Map<SessionId, Promise<Session>>();
   readonly #parked = new Map<SessionId, ParkedTurn>();
 
   constructor(config: RuntimeConfig) {
@@ -505,41 +506,37 @@ class DefaultAgentRuntime implements AgentRuntime {
 
   async cancelSession(sessionId: SessionId, reason?: string): Promise<Session> {
     const id = SessionIdSchema.parse(sessionId);
-    const parked = this.#parked.get(id);
-    this.#parked.delete(id);
-    if (parked) {
-      // The question is gone with the turn: withdraw it so a late human answer
-      // can never authorize work that nobody is waiting for any more.
-      const record = this.#approvals?.get(parked.requestId);
-      if (record && record.status === "pending") {
-        try {
-          this.#approvals?.withdraw(parked.requestId, {
-            principalId: record.principalId,
-            approved: false,
-          });
-        } catch {
-          // Already decided in the same instant: the decision stands and stays
-          // inert because the continuation is gone.
-        }
-      }
-    }
+    const existing = this.#cancellations.get(id);
+    if (existing) return existing;
     const active = this.#active.get(id);
-    if (active) {
-      active.controller.abort(
-        new RuntimeFailure("CANCELLED", reason ?? "Session cancelled", false),
-      );
-      await active.done;
-      const cancelled = await this.#store.getSession(id);
-      if (!cancelled) throw new SessionNotFoundError(id);
-      return cancelled;
-    }
+    const cancellation = Promise.resolve()
+      .then(() => this.#commitCancellation(id, reason, active))
+      .finally(() => this.#cancellations.delete(id));
+    // Block new turns and resumes before synchronous abort listeners run.
+    this.#cancellations.set(id, cancellation);
+    active?.controller.abort(
+      new RuntimeFailure("CANCELLED", reason ?? "Session cancelled", false),
+    );
+    return cancellation;
+  }
+
+  async #commitCancellation(
+    id: SessionId,
+    reason: string | undefined,
+    active: ActiveRun | undefined,
+  ): Promise<Session> {
+    // An active turn can park while its store write is in flight. Re-read both
+    // the continuation and persisted session after the run has settled.
+    if (active) await active.done;
+    const parked = this.#parked.get(id);
     const current = await this.#store.getSession(id);
     if (!current) throw new SessionNotFoundError(id);
     if (["completed", "failed", "cancelled"].includes(current.status)) {
+      this.#discardParkedTurn(id, parked);
       return current;
     }
     const now = this.#now();
-    return this.#store.compareAndSetSession(
+    const cancelled = await this.#store.compareAndSetSession(
       id,
       current.version,
       { status: "cancelled", updatedAt: now },
@@ -570,6 +567,25 @@ class DefaultAgentRuntime implements AgentRuntime {
         this.#newEvent("session.cancelled", reason ? { reason } : {}, id),
       ],
     );
+    this.#discardParkedTurn(id, parked);
+    return cancelled;
+  }
+
+  #discardParkedTurn(id: SessionId, parked: ParkedTurn | undefined): void {
+    if (!parked) return;
+    this.#parked.delete(id);
+    // Only retire the approval after the terminal state has been persisted.
+    const record = this.#approvals?.get(parked.requestId);
+    if (record?.status === "pending") {
+      try {
+        this.#approvals?.withdraw(parked.requestId, {
+          principalId: record.principalId,
+          approved: false,
+        });
+      } catch {
+        // A concurrent decision is inert without a resumable continuation.
+      }
+    }
   }
 
   runTurn(
@@ -577,11 +593,11 @@ class DefaultAgentRuntime implements AgentRuntime {
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<RunTurnResult> {
     const sessionId = SessionIdSchema.parse(input.sessionId);
-    if (this.#active.has(sessionId)) {
+    if (this.#active.has(sessionId) || this.#cancellations.has(sessionId)) {
       return Promise.reject(
         new RuntimeFailure(
           "VERSION_CONFLICT",
-          "A turn is already running for this session",
+          "A turn is already running or being cancelled for this session",
           false,
         ),
       );
@@ -611,11 +627,11 @@ class DefaultAgentRuntime implements AgentRuntime {
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<RunTurnResult> {
     const sessionId = SessionIdSchema.parse(input.sessionId);
-    if (this.#active.has(sessionId)) {
+    if (this.#active.has(sessionId) || this.#cancellations.has(sessionId)) {
       return Promise.reject(
         new RuntimeFailure(
           "VERSION_CONFLICT",
-          "A turn is already running for this session",
+          "A turn is already running or being cancelled for this session",
           false,
         ),
       );

@@ -755,4 +755,138 @@ describe("interactive approvals", () => {
     });
     expect(executions.count).toBe(0);
   });
+
+  it("retains the parked turn and approval if the cancellation CAS rejects", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const store = createInMemoryRuntimeStore();
+    const { runtime } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+        },
+      ],
+      { tool, approvals, store },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const parked = await runtime.runTurn({
+      sessionId: session.id,
+      input: "go",
+    });
+    const requestId = parked.pendingApproval?.requestId as string;
+    const before = await readEvents(runtime, session.id);
+    const cas = vi.spyOn(store, "compareAndSetSession");
+    cas.mockRejectedValueOnce(
+      new VersionConflictError(
+        parked.session.version,
+        parked.session.version + 1,
+      ),
+    );
+
+    await expect(runtime.cancelSession(session.id)).rejects.toBeInstanceOf(
+      VersionConflictError,
+    );
+    expect(await readEvents(runtime, session.id)).toEqual(before);
+    expect(approvals.get(requestId)?.status).toBe("pending");
+
+    await expect(runtime.cancelSession(session.id)).resolves.toMatchObject({
+      status: "cancelled",
+    });
+    const events = await readEvents(runtime, session.id);
+    expect(
+      events.filter((event) => event.type === "session.cancelled"),
+    ).toHaveLength(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "turn.status_changed",
+        turnId: parked.turn.id,
+        data: { from: "waiting_input", to: "cancelled" },
+      }),
+    );
+    expect(approvals.get(requestId)?.status).toBe("withdrawn");
+    expect(executions.count).toBe(0);
+  });
+
+  it("cancels a turn when its approval parking CAS commits during cancellation", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const store = createInMemoryRuntimeStore();
+    const persisted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const cancelling = Promise.withResolvers<void>();
+    const releaseCancellation = Promise.withResolvers<void>();
+    const cas = store.compareAndSetSession.bind(store);
+    vi.spyOn(store, "compareAndSetSession").mockImplementation(
+      async (id, version, update, events) => {
+        if (update.status === "cancelled") {
+          cancelling.resolve();
+          await releaseCancellation.promise;
+        }
+        const session = await cas(id, version, update, events);
+        if (update.status === "waiting_input") {
+          persisted.resolve();
+          await release.promise;
+        }
+        return session;
+      },
+    );
+    const { runtime } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+        },
+      ],
+      { tool, approvals, store },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const running = runtime.runTurn({ sessionId: session.id, input: "go" });
+    await persisted.promise;
+    const first = runtime.cancelSession(session.id, "stop");
+    const second = runtime.cancelSession(session.id, "stop");
+    release.resolve();
+
+    const parked = await running;
+    const requestId = parked.pendingApproval?.requestId as string;
+    await cancelling.promise;
+    try {
+      await expect(
+        runtime.resumeTurn({ sessionId: session.id }),
+      ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+      expect(approvals.get(requestId)?.status).toBe("pending");
+    } finally {
+      releaseCancellation.resolve();
+    }
+    const results = await Promise.all([first, second]);
+    expect(results.map((result) => result.status)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+    const events = await readEvents(runtime, session.id);
+    expect(
+      events.filter((event) => event.type === "session.cancelled"),
+    ).toHaveLength(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "turn.status_changed",
+        turnId: parked.turn.id,
+        data: { from: "waiting_input", to: "cancelled", reason: "stop" },
+      }),
+    );
+    expect(approvals.get(requestId)?.status).toBe("withdrawn");
+    await expect(
+      runtime.resumeTurn({ sessionId: session.id }),
+    ).rejects.toMatchObject({
+      code: "INVALID_TRANSITION",
+      details: { reason: "no_parked_turn" },
+    });
+    expect(executions.count).toBe(0);
+  });
 });

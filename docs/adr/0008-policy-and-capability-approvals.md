@@ -45,9 +45,13 @@ Two failure modes had to stay impossible:
    `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`). Omitting `policy` preserves the
    Phase 1 blanket refusal exactly.
 5. The ledger can **withdraw** a still-pending request. Cancelling a parked turn
-   withdraws its question, and a decision or consumption after that is refused:
-   an answer that arrives after nobody waits for it never authorizes work.
-   (A denial is a tool result and an aborted ask discards late answers.)
+   commits the terminal turn and session events before withdrawing its question
+   and discarding its continuation. If the store rejects that write, the caller
+   can retry the cancellation; the question and continuation have not been
+   discarded. While cancellation is in progress, the same runtime does not
+   start or resume another turn. A late answer cannot authorize work after the
+   cancellation succeeds. (A denial is a tool result and an aborted ask discards
+   late answers.)
 
 ## Consequences
 
