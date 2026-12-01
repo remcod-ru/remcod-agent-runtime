@@ -1,4 +1,4 @@
-# ADR-0008: Контракт надёжности RuntimeStore
+# ADR-0009: Контракт надёжности RuntimeStore
 
 - Status: Proposed
 - Date: 2026-11-30
