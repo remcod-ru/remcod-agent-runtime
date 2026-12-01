@@ -9,6 +9,7 @@ import { z } from "zod";
 import {
   createInMemoryRuntimeStore,
   createRuntime,
+  VersionConflictError,
   type AgentRuntime,
 } from "./index.js";
 import { reduceRuntimeEvents } from "./reducer.js";
@@ -266,18 +267,14 @@ describe("interactive approvals", () => {
     );
     expect(receivedIndex).toBeGreaterThanOrEqual(0);
     expect(receivedIndex).toBeLessThan(startedIndex);
-    expect(events.filter((event) => event.type === "tool.started")).toHaveLength(
-      1,
-    );
-    expect(
-      events.filter((event) => event.type === "tool.completed"),
-    ).toHaveLength(1);
+    const started = events.filter((event) => event.type === "tool.started");
+    const completed = events.filter((event) => event.type === "tool.completed");
+    expect(started).toHaveLength(1);
+    expect(completed).toHaveLength(1);
     const requested = events.filter((event) => event.type === "tool.requested");
     expect(requested).toHaveLength(2);
-    expect(requested.map((event) => event.data.call.id)).toEqual([
-      "call-1",
-      "call-1",
-    ]);
+    const callIds = requested.map((event) => event.data.call.id);
+    expect(callIds).toEqual(["call-1", "call-1"]);
     expect(requested[0]?.data.idempotencyKey).toBe(
       requested[1]?.data.idempotencyKey,
     );
@@ -315,8 +312,14 @@ describe("interactive approvals", () => {
       details: { budget: "maxToolCalls", actual: 1, limit: 0 },
     });
     const events = await readEvents(runtime, session.id);
-    expect(events.some((event) => event.type === "input.requested")).toBe(false);
-    expect(events.some((event) => event.type === "tool.requested")).toBe(false);
+    const approvalRequests = events.filter(
+      (event) => event.type === "input.requested",
+    );
+    const toolRequests = events.filter(
+      (event) => event.type === "tool.requested",
+    );
+    expect(approvalRequests).toHaveLength(0);
+    expect(toolRequests).toHaveLength(0);
     expect(executions.count).toBe(0);
   });
 
@@ -417,9 +420,8 @@ describe("interactive approvals", () => {
         .filter((event) => event.type === "tool.requested")
         .map((event) => event.data.call.id),
     ).toEqual(["call-1", "call-1"]);
-    expect(
-      events.filter((event) => event.type === "input.requested"),
-    ).toHaveLength(1);
+    const requests = events.filter((event) => event.type === "input.requested");
+    expect(requests).toHaveLength(1);
     expect((await runtime.getSession(session.id))?.status).toBe("failed");
   });
 
@@ -455,11 +457,9 @@ describe("interactive approvals", () => {
     });
     expect(provider.toolBudgets).toEqual([1, 0]);
     expect(executions.count).toBe(1);
-    expect(
-      (await readEvents(runtime, session.id)).filter(
-        (event) => event.type === "tool.requested",
-      ),
-    ).toHaveLength(2);
+    const events = await readEvents(runtime, session.id);
+    const requests = events.filter((event) => event.type === "tool.requested");
+    expect(requests).toHaveLength(2);
   });
 
   it("keeps pending, concurrent and repeated resumes single-use at the limit", async () => {
@@ -468,7 +468,8 @@ describe("interactive approvals", () => {
     const approvals = createApprovalLedger();
     const store = createInMemoryRuntimeStore();
     const claim = vi.spyOn(store, "claimIdempotency");
-    const consume = vi.spyOn(approvals, "consume");
+    const consume = vi.fn(approvals.consume);
+    const trackedApprovals = { ...approvals, consume };
     const { runtime, provider } = approvalsHarness(
       [
         {
@@ -477,7 +478,7 @@ describe("interactive approvals", () => {
         },
         { kind: "message", content: "done" },
       ],
-      { tool, approvals, store, maxToolCalls: 1 },
+      { tool, approvals: trackedApprovals, store, maxToolCalls: 1 },
     );
     const session = await runtime.createSession({
       agentId: createId("AgentId", "agent-1"),
@@ -505,6 +506,20 @@ describe("interactive approvals", () => {
       approved: true,
     });
     consume.mockClear();
+    const cas = vi.spyOn(store, "compareAndSetSession");
+    cas.mockRejectedValueOnce(
+      new VersionConflictError(
+        parked.session.version,
+        parked.session.version + 1,
+      ),
+    );
+    await expect(runtime.resumeTurn(input)).rejects.toMatchObject({
+      code: "VERSION_CONFLICT",
+    });
+    expect(await readEvents(runtime, session.id)).toEqual(before);
+    expect(consume).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+    expect(approvals.get(requestId)?.consumedAt).toBeNull();
     const first = runtime.resumeTurn(input);
     const second = runtime.resumeTurn(input);
     const results = await Promise.allSettled([first, second]);
