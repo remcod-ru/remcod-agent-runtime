@@ -43,6 +43,18 @@ describe("canonicalJson", () => {
   it("refuses non-finite numbers instead of emitting invalid JSON", () => {
     expect(() => canonicalJson(Number.NaN as never)).toThrowError(/non-finite/);
   });
+
+  it("refuses sparse arrays that would collide with an empty array", () => {
+    expect(() => canonicalJson(Array(1) as never)).toThrowError(/sparse array/);
+    expect(canonicalJson([])).toBe("[]");
+    expect(canonicalJson([null])).toBe("[null]");
+  });
+
+  it("refuses unsupported values instead of digesting them as empty objects", () => {
+    for (const invalid of [new Date(0), undefined, () => 1, Symbol("x")]) {
+      expect(() => canonicalJson(invalid as never)).toThrowError(/JSON value/);
+    }
+  });
 });
 
 describe("digestToolAction", () => {
