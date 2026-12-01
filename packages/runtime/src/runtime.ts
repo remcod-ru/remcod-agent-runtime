@@ -54,6 +54,7 @@ import { z } from "zod";
 import { reduceRuntimeEvents } from "./reducer.js";
 import {
   SessionNotFoundError,
+  VersionConflictError,
   type EventQuery,
   type RuntimeStore,
 } from "./store.js";
@@ -542,6 +543,20 @@ class DefaultAgentRuntime implements AgentRuntime {
       current.version,
       { status: "cancelled", updatedAt: now },
       [
+        ...(parked && current.status === "waiting_input"
+          ? [
+              this.#newEvent(
+                "turn.status_changed",
+                {
+                  from: "waiting_input",
+                  to: "cancelled",
+                  ...(reason ? { reason } : {}),
+                },
+                parked.machine.correlationId,
+                { turnId: parked.machine.turn.id },
+              ),
+            ]
+          : []),
         this.#newEvent(
           "session.status_changed",
           {
@@ -617,7 +632,7 @@ class DefaultAgentRuntime implements AgentRuntime {
     }
     const active = createActiveRun();
     this.#active.set(sessionId, active);
-    return this.#resumeParkedTurn(parked, options, active).finally(() => {
+    return this.#resumeParkedTurn(parked, input.expectedSessionVersion, options, active).finally(() => {
       this.#active.delete(sessionId);
       active.finish();
     });
@@ -625,6 +640,7 @@ class DefaultAgentRuntime implements AgentRuntime {
 
   async #resumeParkedTurn(
     parked: ParkedTurn,
+    expectedSessionVersion: number | undefined,
     options: { readonly signal?: AbortSignal },
     active: ActiveRun,
   ): Promise<RunTurnResult> {
@@ -640,6 +656,10 @@ class DefaultAgentRuntime implements AgentRuntime {
     }
     const current = await this.#store.getSession(sessionId);
     if (!current) throw new SessionNotFoundError(sessionId);
+    const expectedVersion = expectedSessionVersion ?? current.version;
+    if (expectedVersion !== current.version) {
+      throw new VersionConflictError(expectedVersion, current.version);
+    }
     if (current.status !== "waiting_input") {
       this.#parked.delete(sessionId);
       throw new RuntimeFailure(
@@ -677,10 +697,9 @@ class DefaultAgentRuntime implements AgentRuntime {
     const turnId = parked.machine.turn.id;
     if (record.status !== "approved" || expired) {
       const decision = expired ? "expired" : "denied";
-      this.#parked.delete(sessionId);
       await this.#store.compareAndSetSession(
         sessionId,
-        current.version,
+        expectedVersion,
         { status: "cancelled", updatedAt: now },
         [
           this.#newEvent(
@@ -709,6 +728,7 @@ class DefaultAgentRuntime implements AgentRuntime {
           ),
         ],
       );
+      this.#parked.delete(sessionId);
       throw new RuntimeFailure(
         "POLICY_REQUIRED",
         `The approval was ${decision}`,
@@ -719,7 +739,7 @@ class DefaultAgentRuntime implements AgentRuntime {
 
     const session = await this.#store.compareAndSetSession(
       sessionId,
-      current.version,
+      expectedVersion,
       { status: "running", updatedAt: now },
       [
         this.#newEvent(
@@ -899,7 +919,7 @@ class DefaultAgentRuntime implements AgentRuntime {
           messages = [...messages, ...resumed.messages];
           machine.messages = messages;
           if (resumed.kind === "parked") {
-            return this.#parkApproval(machine, resumed, session, turn);
+            return await this.#parkApproval(machine, resumed, session, turn);
           }
           continue;
         }
@@ -1021,7 +1041,7 @@ class DefaultAgentRuntime implements AgentRuntime {
         ];
         machine.messages = messages;
         if (toolOutcome.kind === "parked") {
-          return this.#parkApproval(machine, toolOutcome, session, turn);
+          return await this.#parkApproval(machine, toolOutcome, session, turn);
         }
       }
     } catch (error) {
