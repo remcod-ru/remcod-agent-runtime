@@ -1,5 +1,5 @@
 import { defineAgent } from "@remcod/core";
-import { ProviderRegistry } from "@remcod/model-router";
+import { ProviderRegistry, type ModelRequest } from "@remcod/model-router";
 import { createApprovalLedger, createPolicyEngine } from "@remcod/policy";
 import { createId, type JsonValue, type RuntimeEvent } from "@remcod/protocol";
 import { defineTool } from "@remcod/tools";
@@ -11,6 +11,7 @@ import {
   createRuntime,
   type AgentRuntime,
 } from "./index.js";
+import { reduceRuntimeEvents } from "./reducer.js";
 
 const USAGE = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
@@ -27,12 +28,15 @@ type ScriptedResponse =
 
 function scriptedProvider(script: readonly ScriptedResponse[]) {
   let cursor = 0;
+  const toolBudgets: number[] = [];
   return {
+    toolBudgets,
     id: "scripted",
     remaining() {
       return script.length - cursor;
     },
-    async generate() {
+    async generate(request: ModelRequest) {
+      toolBudgets.push(request.remaining.maxToolCalls);
       const next = script[cursor];
       cursor += 1;
       if (!next) throw new Error("script exhausted");
@@ -63,6 +67,8 @@ function approvalsHarness(
     readonly policy?: ReturnType<typeof createPolicyEngine>;
     readonly clock?: () => Date;
     readonly store?: ReturnType<typeof createInMemoryRuntimeStore>;
+    readonly maxToolCalls?: number;
+    readonly maxSteps?: number;
   },
 ) {
   const provider = scriptedProvider(script);
@@ -81,6 +87,14 @@ function approvalsHarness(
     store: options.store ?? createInMemoryRuntimeStore(),
     policy: options.policy ?? createPolicyEngine(),
     approvals: options.approvals,
+    defaults: {
+      ...(options.maxToolCalls === undefined
+        ? {}
+        : { maxToolCalls: options.maxToolCalls }),
+      ...(options.maxSteps === undefined
+        ? {}
+        : { maxSteps: options.maxSteps }),
+    },
     ...(options.clock ? { clock: options.clock } : {}),
   });
   return { runtime, provider };
@@ -188,7 +202,7 @@ describe("interactive approvals", () => {
     expect(executions.count).toBe(0);
   });
 
-  it("resumes the same turn after approval and executes the call once", async () => {
+  it("resumes the same turn at maxToolCalls=1 and executes the call once", async () => {
     const executions = { count: 0 };
     const tool = writeTool(executions);
     const approvals = createApprovalLedger();
@@ -200,7 +214,7 @@ describe("interactive approvals", () => {
         },
         { kind: "message", content: { answer: "created" } },
       ],
-      { tool, approvals },
+      { tool, approvals, maxToolCalls: 1 },
     );
     const session = await runtime.createSession({
       agentId: createId("AgentId", "agent-1"),
@@ -235,7 +249,9 @@ describe("interactive approvals", () => {
       expectedSessionVersion: parked.session.version,
     });
     expect(resumed.session.status).toBe("completed");
+    expect(resumed.turn.id).toBe(parked.turn.id);
     expect(resumed.turn.status).toBe("completed");
+    expect(provider.toolBudgets).toEqual([1, 0]);
     expect(resumed.output).toEqual({ answer: "created" });
     expect(provider.remaining()).toBe(0);
     expect(executions.count).toBe(1);
@@ -250,6 +266,311 @@ describe("interactive approvals", () => {
     );
     expect(receivedIndex).toBeGreaterThanOrEqual(0);
     expect(receivedIndex).toBeLessThan(startedIndex);
+    expect(events.filter((event) => event.type === "tool.started")).toHaveLength(
+      1,
+    );
+    expect(
+      events.filter((event) => event.type === "tool.completed"),
+    ).toHaveLength(1);
+    const requested = events.filter((event) => event.type === "tool.requested");
+    expect(requested).toHaveLength(2);
+    expect(requested.map((event) => event.data.call.id)).toEqual([
+      "call-1",
+      "call-1",
+    ]);
+    expect(requested[0]?.data.idempotencyKey).toBe(
+      requested[1]?.data.idempotencyKey,
+    );
+    expect(requested[0]?.stepId).not.toBe(requested[1]?.stepId);
+    const reduced = reduceRuntimeEvents(events);
+    expect(reduced.turns.get(parked.turn.id)?.status).toBe("completed");
+    expect(reduced.toolCalls).toBe(2); // Audit attempts, not budget slots.
+    expect(
+      [...reduced.steps.values()]
+        .filter((step) => step.kind === "tool")
+        .map((step) => step.status),
+    ).toEqual(["failed", "completed"]);
+  });
+
+  it("rejects a new call at maxToolCalls=0 before requesting approval", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const { runtime } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+        },
+      ],
+      { tool, approvals, maxToolCalls: 0 },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    await expect(
+      runtime.runTurn({ sessionId: session.id, input: "create" }),
+    ).rejects.toMatchObject({
+      code: "BUDGET_EXCEEDED",
+      details: { budget: "maxToolCalls", actual: 1, limit: 0 },
+    });
+    const events = await readEvents(runtime, session.id);
+    expect(events.some((event) => event.type === "input.requested")).toBe(false);
+    expect(events.some((event) => event.type === "tool.requested")).toBe(false);
+    expect(executions.count).toBe(0);
+  });
+
+  it("charges each newly parked call in the same batch exactly once", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const { runtime, provider } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [
+            { id: "call-1", name: tool.name, input: { amount: 10 } },
+            { id: "call-2", name: tool.name, input: { amount: 20 } },
+          ],
+        },
+        { kind: "message", content: "done" },
+      ],
+      { tool, approvals, maxToolCalls: 2 },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const first = await runtime.runTurn({
+      sessionId: session.id,
+      input: "create both",
+    });
+    const firstId = first.pendingApproval?.requestId as string;
+    approvals.decide(firstId, { principalId: "principal-1", approved: true });
+    const second = await runtime.resumeTurn({
+      sessionId: session.id,
+      expectedSessionVersion: first.session.version,
+    });
+    expect(second.turn.id).toBe(first.turn.id);
+    expect(second.turn.status).toBe("waiting_input");
+    expect(executions.count).toBe(1);
+    const secondId = second.pendingApproval?.requestId as string;
+    expect(secondId).not.toBe(firstId);
+    approvals.decide(secondId, { principalId: "principal-1", approved: true });
+    const before = await readEvents(runtime, session.id);
+    await expect(
+      runtime.resumeTurn({
+        sessionId: session.id,
+        expectedSessionVersion: first.session.version,
+      }),
+    ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect(await readEvents(runtime, session.id)).toEqual(before);
+    expect(approvals.get(secondId)?.consumedAt).toBeNull();
+    const completed = await runtime.resumeTurn({
+      sessionId: session.id,
+      expectedSessionVersion: second.session.version,
+    });
+    expect(completed.turn.id).toBe(first.turn.id);
+    expect(completed.output).toBe("done");
+    expect(executions.count).toBe(2);
+    expect(provider.toolBudgets).toEqual([2, 0]);
+    expect(approvals.get(firstId)?.consumedAt).not.toBeNull();
+    expect(approvals.get(secondId)?.consumedAt).not.toBeNull();
+  });
+
+  it("does not exempt the unvisited tail of a parked batch from budget", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const { runtime } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [
+            { id: "call-1", name: tool.name, input: { amount: 10 } },
+            { id: "call-2", name: tool.name, input: { amount: 20 } },
+          ],
+        },
+      ],
+      { tool, approvals, maxToolCalls: 1 },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const parked = await runtime.runTurn({
+      sessionId: session.id,
+      input: "create both",
+    });
+    approvals.decide(parked.pendingApproval?.requestId as string, {
+      principalId: "principal-1",
+      approved: true,
+    });
+    await expect(
+      runtime.resumeTurn({ sessionId: session.id }),
+    ).rejects.toMatchObject({
+      code: "BUDGET_EXCEEDED",
+      details: { budget: "maxToolCalls", actual: 2, limit: 1 },
+    });
+    expect(executions.count).toBe(1);
+    const events = await readEvents(runtime, session.id);
+    expect(
+      events
+        .filter((event) => event.type === "tool.requested")
+        .map((event) => event.data.call.id),
+    ).toEqual(["call-1", "call-1"]);
+    expect(
+      events.filter((event) => event.type === "input.requested"),
+    ).toHaveLength(1);
+    expect((await runtime.getSession(session.id))?.status).toBe("failed");
+  });
+
+  it("charges a later model proposal even if its call ID was already used", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const response = {
+      kind: "tool_calls" as const,
+      calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+    };
+    const { runtime, provider } = approvalsHarness([response, response], {
+      tool,
+      approvals,
+      maxToolCalls: 1,
+    });
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const parked = await runtime.runTurn({
+      sessionId: session.id,
+      input: "create",
+    });
+    approvals.decide(parked.pendingApproval?.requestId as string, {
+      principalId: "principal-1",
+      approved: true,
+    });
+    await expect(
+      runtime.resumeTurn({ sessionId: session.id }),
+    ).rejects.toMatchObject({
+      code: "BUDGET_EXCEEDED",
+      details: { budget: "maxToolCalls", actual: 2, limit: 1 },
+    });
+    expect(provider.toolBudgets).toEqual([1, 0]);
+    expect(executions.count).toBe(1);
+    expect(
+      (await readEvents(runtime, session.id)).filter(
+        (event) => event.type === "tool.requested",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("keeps pending, concurrent and repeated resumes single-use at the limit", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const store = createInMemoryRuntimeStore();
+    const claim = vi.spyOn(store, "claimIdempotency");
+    const consume = vi.spyOn(approvals, "consume");
+    const { runtime, provider } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+        },
+        { kind: "message", content: "done" },
+      ],
+      { tool, approvals, store, maxToolCalls: 1 },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const parked = await runtime.runTurn({
+      sessionId: session.id,
+      input: "create",
+    });
+    const input = {
+      sessionId: session.id,
+      expectedSessionVersion: parked.session.version,
+    };
+    const requestId = parked.pendingApproval?.requestId as string;
+    const before = await readEvents(runtime, session.id);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(runtime.resumeTurn(input)).rejects.toMatchObject({
+        code: "POLICY_REQUIRED",
+        details: { outcome: "approval_pending" },
+      });
+    }
+    expect(await readEvents(runtime, session.id)).toEqual(before);
+    expect(claim).not.toHaveBeenCalled();
+    approvals.decide(requestId, {
+      principalId: "principal-1",
+      approved: true,
+    });
+    consume.mockClear();
+    const first = runtime.resumeTurn(input);
+    const second = runtime.resumeTurn(input);
+    const results = await Promise.allSettled([first, second]);
+    expect(results[0]).toMatchObject({
+      status: "fulfilled",
+      value: { turn: { id: parked.turn.id, status: "completed" } },
+    });
+    expect(results[1]).toMatchObject({
+      status: "rejected",
+      reason: { code: "VERSION_CONFLICT" },
+    });
+    const after = await readEvents(runtime, session.id);
+    await expect(runtime.resumeTurn(input)).rejects.toMatchObject({
+      code: "INVALID_TRANSITION",
+      details: { reason: "no_parked_turn" },
+    });
+    expect(await readEvents(runtime, session.id)).toEqual(after);
+    expect(provider.toolBudgets).toEqual([1, 0]);
+    expect(executions.count).toBe(1);
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(approvals.get(requestId)?.consumedAt).not.toBeNull();
+    for (const type of [
+      "input.requested",
+      "input.received",
+      "tool.started",
+      "tool.completed",
+      "session.completed",
+    ]) {
+      expect(after.filter((event) => event.type === type)).toHaveLength(1);
+    }
+  });
+
+  it("still enforces maxSteps before executing a resumed call", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const { runtime } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+        },
+      ],
+      { tool, approvals, maxToolCalls: 1, maxSteps: 2 },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const parked = await runtime.runTurn({
+      sessionId: session.id,
+      input: "create",
+    });
+    const requestId = parked.pendingApproval?.requestId as string;
+    approvals.decide(requestId, {
+      principalId: "principal-1",
+      approved: true,
+    });
+    await expect(
+      runtime.resumeTurn({ sessionId: session.id }),
+    ).rejects.toMatchObject({
+      code: "BUDGET_EXCEEDED",
+      details: { budget: "maxSteps", actual: 3, limit: 2 },
+    });
+    expect(approvals.get(requestId)?.consumedAt).toBeNull();
+    expect(executions.count).toBe(0);
   });
 
   it("marks the running turn failed if parking cannot be persisted", async () => {

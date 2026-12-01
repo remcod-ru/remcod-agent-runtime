@@ -148,8 +148,11 @@ sdk               -> все public packages, zod
   denied/expired отменяют session, approved продолжает turn и расходует approval
   один раз. `cancelSession` отзывает (withdraw) ещё не решённый запрос, поэтому
   поздний ответ человека отклоняется. Continuation живёт в памяти: рестарт теряет
-  парковку, `resumeTurn` fail-closed. Каждый parked-вызов списывает по попытке в
-  `maxToolCalls` дважды (при постановке и при резюме).
+  парковку, `resumeTurn` fail-closed. Parked-вызов занимает один слот
+  `maxToolCalls` при первом запросе; возобновление первого сохранённого вызова
+  не списывает второй слот. Остальные вызовы расходуют бюджет как обычно.
+  `maxSteps` и события отдельных tool attempts не меняются; reducer
+  `toolCalls` считает события `tool.requested`, а не бюджетные слоты.
 - `defineTool` immutable-snapshot'ит definition, валидирует timeout и JSON-output
   representability. Author получает normalized `z.output<InputSchema>` и возвращает
   raw `z.input<OutputSchema>`; output нормализуется один раз, cached output только

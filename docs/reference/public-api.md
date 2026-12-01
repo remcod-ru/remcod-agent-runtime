@@ -162,6 +162,14 @@ cancels the session when it was denied or expired, and otherwise emits
 `input.received`, moves `waiting_input` back to `running` and continues the same
 turn with the same `toolCallId`. The approval is consumed exactly once.
 
+A parked call uses one `maxToolCalls` slot at first request, not another on
+resume. Even at zero remaining tool slots, the already-budgeted call can resume
+after approval, subject to the other limits. Subsequent calls still consume
+slots, including new proposals that reuse a call ID. The resumed attempt keeps
+its own step (`maxSteps` applies) and audit events; reducer `toolCalls` counts
+`tool.requested` events, not budget slots. Concurrent resumes are rejected and
+a stale `expectedSessionVersion` fails before consuming the approval.
+
 The continuation lives in memory: a process restart loses a parked turn and
 `resumeTurn` fails closed. Durable continuation belongs to the Phase 2 store.
 

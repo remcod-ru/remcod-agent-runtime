@@ -1,7 +1,7 @@
 # ADR 0008 — Policy decisions and capability-bound approvals
 
-**Status:** Accepted (first Phase 6 slice). Interactive park/resume stays deferred
-until durable continuation exists.
+**Status:** Accepted (first Phase 6 slice). Interactive park/resume is supported
+in memory; durable continuation stays deferred.
 
 ## Context
 
@@ -62,8 +62,12 @@ Two failure modes had to stay impossible:
 - The parked continuation is in-memory and process-scoped. Restart loses it and
   `resumeTurn` fails closed; a durable store (Phase 2) must persist both the
   decision and the continuation before production use.
-- Each parked tool call counts one attempt against `maxToolCalls` when proposed
-  and another when resumed, because the resumed round re-enters the tool step.
+- Each parked tool call reserves one `maxToolCalls` slot at its first request.
+  Resuming the first call in the saved continuation does not charge it again.
+  Later calls in the batch and new model proposals always count, including reused
+  call IDs. The slot is not refunded on denial or cancellation. `maxSteps` still
+  counts both tool steps; the event trace and reducer's `toolCalls` count
+  `tool.requested` attempts, not budget slots.
 - The protocol stays at v1: no new event type and no new error code. A denial and
   a missing approval reuse `POLICY_REQUIRED`, and the machine-readable reason
   travels in `details`, which is already an open JSON value. Old readers keep

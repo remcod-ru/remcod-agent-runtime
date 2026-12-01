@@ -212,6 +212,7 @@ interface TurnMachine {
 interface ParkedTurn {
   readonly requestId: string;
   readonly machine: TurnMachine;
+  /** Only the first call has already consumed a maxToolCalls slot. */
   readonly remainingCalls: readonly ToolCall[];
   readonly pending: PendingApproval;
 }
@@ -917,6 +918,7 @@ class DefaultAgentRuntime implements AgentRuntime {
               currentStep = step;
               machine.currentStep = step;
             },
+            true,
           );
           currentStep = null;
           machine.currentStep = null;
@@ -1515,16 +1517,22 @@ class DefaultAgentRuntime implements AgentRuntime {
     correlationId: string,
     signal: AbortSignal,
     setCurrent: (step: CurrentStep) => void,
+    resumingParkedCall = false,
   ): Promise<ToolRunOutcome> {
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     const messages: ModelMessage[] = [];
     for (const [index, call] of calls.entries()) {
       if (signal.aborted) throw signal.reason;
-      this.#assertBudget(
-        "maxToolCalls",
-        counters.toolCalls + 1,
-        limits.maxToolCalls,
-      );
+      // The saved continuation starts with the already-budgeted parked call.
+      // Do not deduplicate provider call IDs: later proposals still cost budget.
+      const alreadyCounted = resumingParkedCall && index === 0;
+      if (!alreadyCounted) {
+        this.#assertBudget(
+          "maxToolCalls",
+          counters.toolCalls + 1,
+          limits.maxToolCalls,
+        );
+      }
       const current = await this.#startStep(
         session,
         turn,
@@ -1534,7 +1542,7 @@ class DefaultAgentRuntime implements AgentRuntime {
         correlationId,
       );
       setCurrent(current);
-      counters.toolCalls += 1;
+      if (!alreadyCounted) counters.toolCalls += 1;
       const key = `${session.id}:${turn.id}:${call.id}`;
       await this.#append(session.id, [
         this.#newEvent(

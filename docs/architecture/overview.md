@@ -47,8 +47,11 @@ it.
 3. `runTurn` assembles bounded context, invokes the selected provider, validates
    any tool calls, and continues until a terminal message or failure.
 4. Every proposed tool call passes the configured policy before input validation:
-   a denial or a missing one-shot approval fails the turn with `POLICY_REQUIRED`,
-   whose `details.outcome` names the case.
+   a denial returns a `POLICY_REQUIRED` tool result, and a missing approval parks
+   the turn if a ledger is configured. Approved resume continues the same call
+   after CAS and policy checks without charging its reserved `maxToolCalls` slot
+   twice. New proposals and unvisited calls still use budget. Each attempt has
+   its own step and events; `maxSteps` remains independent.
 5. Session state and events are changed through store CAS/cursor methods.
 6. The internal reducer derives state and counters from events without invoking a
    model or tool.
