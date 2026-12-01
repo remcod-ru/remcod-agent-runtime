@@ -92,9 +92,7 @@ function approvalsHarness(
       ...(options.maxToolCalls === undefined
         ? {}
         : { maxToolCalls: options.maxToolCalls }),
-      ...(options.maxSteps === undefined
-        ? {}
-        : { maxSteps: options.maxSteps }),
+      ...(options.maxSteps === undefined ? {} : { maxSteps: options.maxSteps }),
     },
     ...(options.clock ? { clock: options.clock } : {}),
   });
