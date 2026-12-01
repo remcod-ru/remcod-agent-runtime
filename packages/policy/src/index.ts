@@ -100,7 +100,24 @@ function canonicalize(value: JsonValue): string {
       break;
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalize(item)).join(",")}]`;
+    const items: string[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        throw new PolicyError(
+          "NON_CANONICAL_JSON",
+          "Cannot digest a sparse array",
+        );
+      }
+      items.push(canonicalize(value[index] as JsonValue));
+    }
+    return `[${items.join(",")}]`;
+  }
+  if (
+    typeof value !== "object" ||
+    (Object.getPrototypeOf(value) !== Object.prototype &&
+      Object.getPrototypeOf(value) !== null)
+  ) {
+    throw new PolicyError("NON_CANONICAL_JSON", "Expected a JSON value");
   }
   const record = value as Readonly<Record<string, JsonValue>>;
   const keys = Object.keys(record).sort();
