@@ -632,7 +632,12 @@ class DefaultAgentRuntime implements AgentRuntime {
     }
     const active = createActiveRun();
     this.#active.set(sessionId, active);
-    return this.#resumeParkedTurn(parked, input.expectedSessionVersion, options, active).finally(() => {
+    return this.#resumeParkedTurn(
+      parked,
+      input.expectedSessionVersion,
+      options,
+      active,
+    ).finally(() => {
       this.#active.delete(sessionId);
       active.finish();
     });

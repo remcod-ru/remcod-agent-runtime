@@ -222,7 +222,10 @@ describe("interactive approvals", () => {
         sessionId: session.id,
         expectedSessionVersion: parked.session.version - 1,
       }),
-    ).rejects.toMatchObject({ code: "VERSION_CONFLICT", actualVersion: parked.session.version });
+    ).rejects.toMatchObject({
+      code: "VERSION_CONFLICT",
+      actualVersion: parked.session.version,
+    });
     expect((await readEvents(runtime, session.id)).length).toBe(before);
     expect(executions.count).toBe(0);
     expect(approvals.get(requestId)?.consumedAt).toBeNull();
@@ -257,12 +260,18 @@ describe("interactive approvals", () => {
     const cas = store.compareAndSetSession.bind(store);
     vi.spyOn(store, "compareAndSetSession").mockImplementation(
       async (id, version, update, events) => {
-        if (update.status === "waiting_input") throw new Error("parking write failed");
+        if (update.status === "waiting_input")
+          throw new Error("parking write failed");
         return cas(id, version, update, events);
       },
     );
     const { runtime } = approvalsHarness(
-      [{ kind: "tool_calls", calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }] }],
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+        },
+      ],
       { tool, approvals, store },
     );
     const session = await runtime.createSession({
@@ -270,7 +279,10 @@ describe("interactive approvals", () => {
     });
     await expect(
       runtime.runTurn({ sessionId: session.id, input: "create" }),
-    ).rejects.toMatchObject({ code: "PROVIDER_FAILED", message: "parking write failed" });
+    ).rejects.toMatchObject({
+      code: "PROVIDER_FAILED",
+      message: "parking write failed",
+    });
     expect((await runtime.getSession(session.id))?.status).toBe("failed");
     expect(await readEvents(runtime, session.id)).toContainEqual(
       expect.objectContaining({
@@ -382,11 +394,17 @@ describe("interactive approvals", () => {
     await runtime.cancelSession(session.id, "stop");
     expect(approvals.get(requestId)?.status).toBe("withdrawn");
     const events = await readEvents(runtime, session.id);
-    expect(events).toContainEqual(expect.objectContaining({
-      type: "turn.status_changed",
-      turnId: parked.turn.id,
-      data: expect.objectContaining({ from: "waiting_input", to: "cancelled", reason: "stop" }),
-    }));
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "turn.status_changed",
+        turnId: parked.turn.id,
+        data: expect.objectContaining({
+          from: "waiting_input",
+          to: "cancelled",
+          reason: "stop",
+        }),
+      }),
+    );
     // The human answers after the question is gone: the answer is refused.
     expect(() =>
       approvals.decide(requestId, {
