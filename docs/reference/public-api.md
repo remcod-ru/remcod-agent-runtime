@@ -160,7 +160,7 @@ accept only `status` and `updatedAt`. Idempotency identity is the exact
 `(scope, key)` tuple, and only a valid JSON result may complete an in-flight
 claim. A rejected completion leaves the claim in flight.
 
-See [ADR-0008](../adr/0008-runtime-store-durability-contract.md) for the proposed
+See [ADR-0009](../adr/0009-runtime-store-durability-contract.md) for the proposed
 durability contract and the reusable baseline store conformance suite. Durable
 checkpoints, leases, fencing, and restart recovery are not implemented yet.
 
