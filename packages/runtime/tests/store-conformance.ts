@@ -84,6 +84,12 @@ export async function assertAtomicAppend(
 export function registerRuntimeStoreConformance(
   name: string,
   makeStore: () => RuntimeStore | Promise<RuntimeStore>,
+  errors = {
+    CursorConflictError,
+    IdempotencyStateError,
+    SessionAlreadyExistsError,
+    VersionConflictError,
+  },
 ): void {
   describe(name, () => {
     it("creates an empty session with the first contiguous event and defensive snapshots", async () => {
@@ -124,7 +130,7 @@ export function registerRuntimeStoreConformance(
       expect(successful).toHaveLength(1);
       const rejected = writes.find(({ status }) => status === "rejected");
       expect(rejected).toMatchObject({
-        reason: expect.any(VersionConflictError),
+        reason: expect.any(errors.VersionConflictError),
       });
       const page = await store.readEvents({ sessionId: initial.id });
       expect(page.events).toHaveLength(2);
@@ -138,7 +144,7 @@ export function registerRuntimeStoreConformance(
 
       await expect(
         store.appendEvents(initial.id, 1, [transitionEvent("event-never")]),
-      ).rejects.toBeInstanceOf(CursorConflictError);
+      ).rejects.toBeInstanceOf(errors.CursorConflictError);
       const page = await store.readEvents({
         sessionId: initial.id,
         afterCursor: 1,
@@ -198,7 +204,7 @@ export function registerRuntimeStoreConformance(
       const store = await makeStore();
       await expect(
         store.completeIdempotency("scope", "key", null),
-      ).rejects.toBeInstanceOf(IdempotencyStateError);
+      ).rejects.toBeInstanceOf(errors.IdempotencyStateError);
       await store.claimIdempotency("scope", "key", "fp");
       await expect(
         store.completeIdempotency("scope", "key", Number.NaN),
@@ -208,7 +214,7 @@ export function registerRuntimeStoreConformance(
       await store.completeIdempotency("scope", "key", { nested: [1] });
       await expect(
         store.completeIdempotency("scope", "key", null),
-      ).rejects.toBeInstanceOf(IdempotencyStateError);
+      ).rejects.toBeInstanceOf(errors.IdempotencyStateError);
       const claim = await store.claimIdempotency("scope", "key", "fp");
       expect(claim).toEqual({
         status: "completed",
@@ -239,7 +245,7 @@ export function registerRuntimeStoreConformance(
       });
       await expect(
         store.createSession(first, createdEvent(first)),
-      ).rejects.toBeInstanceOf(SessionAlreadyExistsError);
+      ).rejects.toBeInstanceOf(errors.SessionAlreadyExistsError);
       await store.appendEvents(first.id, 1, [transitionEvent("first-event")]);
       expect(await store.getSession(first.id)).toMatchObject({
         version: 0,
@@ -332,7 +338,7 @@ export function registerRuntimeStoreConformance(
       expect(successful).toHaveLength(1);
       const rejected = writes.find(({ status }) => status === "rejected");
       expect(rejected).toMatchObject({
-        reason: expect.any(CursorConflictError),
+        reason: expect.any(errors.CursorConflictError),
       });
       const firstPage = await store.readEvents({
         sessionId: initial.id,

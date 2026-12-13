@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 
@@ -55,6 +56,18 @@ function sql(query, database = "runtime_test") {
     ],
     query,
   ).trim();
+}
+
+function nodeIntegration(args) {
+  const result = spawnSync(process.execPath, args, {
+    cwd: root,
+    env: { ...env, REMCOD_TEST_POSTGRES_COMPOSE: env.COMPOSE_PROJECT_NAME },
+    stdio: "inherit",
+    timeout: 240_000,
+  });
+  if (result.status !== 0 || result.error) {
+    throw new Error("Isolated RuntimeStore acceptance failed");
+  }
 }
 
 function migration(items, mode = "migrate") {
@@ -214,6 +227,19 @@ try {
   console.log(
     "PostgreSQL migration, isolation, persistence and restore checks passed",
   );
+
+  nodeIntegration([
+    join(root, "node_modules/vitest/vitest.mjs"),
+    "run",
+    "packages/store-postgres/tests/store.integration.test.ts",
+    "--testTimeout",
+    "60000",
+  ]);
+  const reconnect = join(root, "packages/store-postgres/tests/reconnect.mjs");
+  nodeIntegration([reconnect, "write"]);
+  compose(["down"]);
+  compose(["up", "-d", "--wait"]);
+  nodeIntegration([reconnect, "read"]);
 } finally {
   compose(["down", "--volumes", "--remove-orphans"]);
 }

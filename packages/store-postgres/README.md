@@ -3,8 +3,8 @@
 Versioned schema, migration tooling and an initial RuntimeStore adapter over
 an explicitly injected PostgreSQL pool. The adapter does not depend on a
 specific driver. Checkpoints, lease execution, recovery and production
-deployment remain out of scope. R2.3 is not accepted until real PostgreSQL
-conformance, contention and restart tests pass.
+deployment remain out of scope. R2.3 requires the real PostgreSQL conformance, contention and restart
+checks described below before acceptance.
 
 ## RuntimeStore adapter (draft)
 
@@ -34,18 +34,26 @@ COMMIT response raises non-retryable POSTGRES_COMMIT_UNKNOWN; the caller must
 reconcile rather than repeat a potentially committed operation. The adapter
 does not claim exactly-once external effects or distributed recovery.
 
-Opaque identifiers are bounded to 256 UTF-16 code units per component in
+Indexed identifiers are bounded to 256 UTF-16 code units per component in
 this adapter to stay within standard PostgreSQL btree entry limits; overlong
-values are rejected without truncation. Session and event records are
+values are rejected without truncation. Non-indexed fingerprints retain exact
+canonical tool input, including long values, without this key-length limit. Session and event records are
 validated using canonical protocol schemas. Event reads with an explicit
 limit use indexed exclusive cursor queries and one-row lookahead; omitting
 the limit preserves the existing unbounded RuntimeStore contract.
 
 Scripted driver-boundary tests check transaction sequencing, scoped
-parameters, cursor paging, failure sanitization and JSON null. They do
-not prove database atomicity. A real PostgreSQL driver integration with the
-shared store conformance suite, independent-process reconnect and concurrent
-writers is still required before R2.3 can close.
+parameters, cursor paging, failure sanitization and JSON null. In addition,
+build the workspace and run `pnpm db:test` to execute the shared RuntimeStore
+conformance suite on a disposable PostgreSQL 18 database, including scoped
+isolation, long fingerprints, malformed records, real rollback, bounded
+history, concurrent independent connections, a public agent/tool run, and
+reconnect from another Node process after database container replacement.
+The test-only psql/libpq adapter uses extended-query parameter binding and
+one connection per checkout. It is not a production pool or an application
+dependency. The command refuses non-test Compose project names; the existing
+integration runner creates the isolated environment and removes its volumes.
+An application driver/pool, independent review and R2.4–R2.7 remain separate.
 
 ## Bootstrap
 

@@ -113,6 +113,10 @@ importers:
       "@remcod/runtime":
         specifier: workspace:*
         version: link:../runtime
+    devDependencies:
+      "@remcod/sdk":
+        specifier: workspace:*
+        version: link:../sdk
 
   packages/testing:
     dependencies:

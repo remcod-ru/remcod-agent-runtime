@@ -56,11 +56,11 @@ export interface PostgresRuntimeStoreOptions {
 // limit. Never truncate identifiers or silently substitute a lossy encoding.
 const MAX_ID_CODE_UNITS = 256;
 
-function opaque(value: string): string {
+function opaque(value: string, indexed = true): string {
   if (
     typeof value !== "string" ||
     !/\S/.test(value) ||
-    value.length > MAX_ID_CODE_UNITS
+    (indexed && value.length > MAX_ID_CODE_UNITS)
   ) {
     throw new TypeError("Invalid PostgreSQL identifier length or content");
   }
@@ -73,11 +73,12 @@ function opaque(value: string): string {
   return hex;
 }
 
-function fromOpaque(value: unknown): string {
+function fromOpaque(value: unknown, indexed = true): string {
   if (
     typeof value !== "string" ||
-    !/^(?:[0-9a-f]{4})+$/.test(value) ||
-    value.length > MAX_ID_CODE_UNITS * 4
+    value.length % 4 !== 0 ||
+    !/^[0-9a-f]+$/.test(value) ||
+    (indexed && value.length > MAX_ID_CODE_UNITS * 4)
   ) {
     throw new PostgresStorageError("POSTGRES_INVALID_RECORD");
   }
@@ -377,7 +378,7 @@ class PostgresRuntimeStore implements RuntimeStore {
     // A one-row lookahead avoids materializing the rest of the history.
     const fetch =
       limit === undefined || limit === Number.MAX_SAFE_INTEGER
-        ? null
+        ? Number.MAX_SAFE_INTEGER
         : limit + 1;
     return withClient(this.#pool, false, async (client) => {
       const rows = await query(
@@ -407,7 +408,8 @@ class PostgresRuntimeStore implements RuntimeStore {
     fingerprint: string,
   ): Promise<IdempotencyClaim> {
     const parameters = [...this.#scope, opaque(scope), opaque(key)];
-    const encodedFingerprint = opaque(fingerprint);
+    // Fingerprints contain canonical tool input, not a btree key.
+    const encodedFingerprint = opaque(fingerprint, false);
     return withClient(this.#pool, true, async (client) => {
       const inserted = await query(
         client,
@@ -430,7 +432,7 @@ class PostgresRuntimeStore implements RuntimeStore {
       );
       if (rows.length !== 1) return invalidRecord();
       const row = rows[0];
-      if (fromOpaque(row.fingerprint) !== fingerprint) {
+      if (fromOpaque(row.fingerprint, false) !== fingerprint) {
         return { status: "conflict" };
       }
       if (row.status === "in_flight" && row.value === null) {

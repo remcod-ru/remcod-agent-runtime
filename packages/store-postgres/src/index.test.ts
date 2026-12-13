@@ -231,6 +231,22 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
     expect(fake.calls).toHaveLength(1);
   });
 
+  it("accepts long exact fingerprints without relaxing indexed keys", async () => {
+    const fingerprint = "x".repeat(4096);
+    const encoded = "7800".repeat(4096);
+    const fake = scripted(
+      ledger,
+      [],
+      [],
+      [{ fingerprint: encoded, status: "completed", value: "null" }],
+      [],
+    );
+    const store = await createPostgresRuntimeStore(fake.options);
+    const claim = await store.claimIdempotency("scope", "key", fingerprint);
+    expect(claim).toEqual({ status: "completed", value: null });
+    expect(fake.calls[2].parameters.at(-1)).toBe(encoded);
+  });
+
   it("writes a JSON null result, not SQL NULL", async () => {
     const fake = scripted(ledger, [], [{}], []);
     const store = await createPostgresRuntimeStore(fake.options);
