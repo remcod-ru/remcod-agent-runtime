@@ -2,6 +2,7 @@ packages:
   - packages/protocol
   - packages/core
   - packages/runtime
+  - packages/store-postgres
   - packages/model-router
   - packages/tools
   - packages/testing

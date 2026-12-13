@@ -105,6 +105,15 @@ importers:
         specifier: 4.5.4
         version: 4.5.4
 
+  packages/store-postgres:
+    dependencies:
+      "@remcod/protocol":
+        specifier: workspace:*
+        version: link:../protocol
+      "@remcod/runtime":
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/testing:
     dependencies:
       "@remcod/model-router":
