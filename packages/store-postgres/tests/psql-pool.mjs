@@ -35,11 +35,10 @@ function bindArgument(value) {
   }
   const bytes = Buffer.from(String(value), "utf8");
   if (bytes.includes(0)) throw new TypeError("Unexpected NUL parameter");
-  return (
-    "'" +
-    [...bytes].map((byte) => "\\x" + byte.toString(16).padStart(2, "0")).join("") +
-    "'"
-  );
+  const escaped = [...bytes]
+    .map((byte) => "\\x" + byte.toString(16).padStart(2, "0"))
+    .join("");
+  return "'" + escaped + "'";
 }
 
 function csvRows(output, nullMarker) {
@@ -158,7 +157,8 @@ function connect() {
       clearTimeout(current.timeout);
       const state = line.slice(current.marker.length + 1);
       if (state !== "00000") {
-        current.reject(new Error("Isolated PostgreSQL query failed: " + state));
+        const message = "Isolated PostgreSQL query failed: " + state;
+        current.reject(new Error(message));
         return;
       }
       try {

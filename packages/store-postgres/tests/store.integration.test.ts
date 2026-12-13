@@ -79,7 +79,7 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       },
     );
 
-    it("isolates tenants and runtimes with identical session and claim keys", async () => {
+    it("isolates tenants and runtimes with identical keys", async () => {
       const tenant = testScope();
       const first = await openTestStore(tenant, "a");
       const second = await openTestStore(tenant, "b");
@@ -104,7 +104,7 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       });
     });
 
-    it("round-trips long fingerprints and escaped JSON without aliasing", async () => {
+    it("round-trips long fingerprints and escaped JSON", async () => {
       const store = await openTestStore();
       const fingerprint = "data:" + "x".repeat(4096) + "\0\ud800";
       const result = { text: "quote ' backslash \\ line\n\0\ud800" };
@@ -143,11 +143,12 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         expect(page.nextCursor).toBeGreaterThan(afterCursor);
         afterCursor = page.nextCursor;
       }
-      expect(seen).toEqual(Array.from({ length: 257 }, (_, index) => index + 1));
+      const expected = Array.from({ length: 257 }, (_, index) => index + 1);
+      expect(seen).toEqual(expected);
       expect((await store.getSession(session.id))?.lastEventCursor).toBe(257);
     });
 
-    it("rolls back earlier writes when the database rejects a later event", async () => {
+    it("rolls back earlier writes on a database constraint error", async () => {
       const store = await openTestStore();
       const { session, created } = fixture();
       const before = await store.createSession(session, created);
@@ -165,9 +166,8 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
           code: "POSTGRES_STORAGE_FAILED",
         });
         expect(await store.getSession(session.id)).toEqual(before);
-        expect(await store.readEvents({ sessionId: session.id })).toEqual(
-          history,
-        );
+        const after = await store.readEvents({ sessionId: session.id });
+        expect(after).toEqual(history);
         const recovered = await store.appendEvents(session.id, 1, [
           event("after-rollback"),
         ]);
@@ -197,7 +197,7 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       });
     });
 
-    it("runs a public agent against PostgreSQL with a large tool input", async () => {
+    it("runs a public agent with a large tool input", async () => {
       const store = await openTestStore();
       const value = "payload-".repeat(1024);
       const tool = defineTool({
@@ -260,13 +260,14 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         content: value.length,
       });
       const history = await store.readEvents({ sessionId: session.id });
-      expect(history.events.some((item) => item.type === "tool.completed")).toBe(
-        true,
+      const completed = history.events.some(
+        (item) => item.type === "tool.completed",
       );
+      expect(completed).toBe(true);
       model.assertExhausted();
     });
 
-    it("serializes concurrent writers across independent pool instances", async () => {
+    it("serializes writes across independent pools", async () => {
       const tenant = testScope();
       const first = await openTestStore(tenant, "runtime", createTestPool());
       const second = await openTestStore(tenant, "runtime", createTestPool());
@@ -277,10 +278,10 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         first.compareAndSetSession(session.id, 0, update, [event("first")]),
         second.compareAndSetSession(session.id, 0, update, [event("second")]),
       ]);
-      expect(writes.filter((write) => write.status === "fulfilled")).toHaveLength(
-        1,
-      );
-      expect(writes.find((write) => write.status === "rejected")).toMatchObject({
+      const successes = writes.filter((write) => write.status === "fulfilled");
+      const failure = writes.find((write) => write.status === "rejected");
+      expect(successes).toHaveLength(1);
+      expect(failure).toMatchObject({
         reason: expect.any(VersionConflictError),
       });
       expect((await second.getSession(session.id))?.lastEventCursor).toBe(2);

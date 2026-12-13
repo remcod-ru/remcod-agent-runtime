@@ -35,7 +35,8 @@ if (process.argv[2] === "write") {
   assert.equal(page.events.length, 1);
   assert.equal(page.events[0].type, "session.created");
   assert.equal(page.nextCursor, null);
-  assert.deepEqual(await store.claimIdempotency("scope", "key", "fingerprint"), {
+  const claim = await store.claimIdempotency("scope", "key", "fingerprint");
+  assert.deepEqual(claim, {
     status: "completed",
     value: null,
   });
