@@ -93,7 +93,8 @@ function eventRow(cursor: number) {
 describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
   it("fails closed on an incompatible schema before returning a store", async () => {
     const fake = scripted(ledger.slice(0, 1));
-    await expect(createPostgresRuntimeStore(fake.options)).rejects.toMatchObject({
+    const creation = createPostgresRuntimeStore(fake.options);
+    await expect(creation).rejects.toMatchObject({
       code: "POSTGRES_SCHEMA_INCOMPATIBLE",
       retryable: false,
     });
@@ -115,12 +116,8 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
       expect.stringContaining("INSERT INTO remcod_runtime.events"),
       "COMMIT",
     ]);
-    expect(fake.calls[2].parameters.slice(0, 4)).toEqual([
-      "7400",
-      "7200",
-      "7300",
-      "6100",
-    ]);
+    const identity = fake.calls[2].parameters.slice(0, 4);
+    expect(identity).toEqual(["7400", "7200", "7300", "6100"]);
     expect(fake.releases).toEqual([false, false]);
     expect(fake.pending).toHaveLength(0);
   });
@@ -128,9 +125,13 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
   it("locks CAS and rolls back a stale version without writes", async () => {
     const fake = scripted(ledger, [], [{ ...row, version: "1" }], []);
     const store = await createPostgresRuntimeStore(fake.options);
-    await expect(
-      store.compareAndSetSession(session.id, 0, { updatedAt: NOW }, []),
-    ).rejects.toBeInstanceOf(VersionConflictError);
+    const write = store.compareAndSetSession(
+      session.id,
+      0,
+      { updatedAt: NOW },
+      [],
+    );
+    await expect(write).rejects.toBeInstanceOf(VersionConflictError);
     expect(fake.calls[2].statement).toContain("FOR UPDATE");
     expect(fake.calls[3].statement).toBe("ROLLBACK");
     expect(fake.calls).toHaveLength(4);
@@ -139,9 +140,8 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
   it("locks append and rolls back a stale cursor without writes", async () => {
     const fake = scripted(ledger, [], [row], []);
     const store = await createPostgresRuntimeStore(fake.options);
-    await expect(store.appendEvents(session.id, 0, [])).rejects.toBeInstanceOf(
-      CursorConflictError,
-    );
+    const write = store.appendEvents(session.id, 0, []);
+    await expect(write).rejects.toBeInstanceOf(CursorConflictError);
     expect(fake.calls[2].statement).toContain("FOR UPDATE");
     expect(fake.calls[3].statement).toBe("ROLLBACK");
   });
@@ -156,23 +156,24 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
       [],
     );
     const store = await createPostgresRuntimeStore(fake.options);
-    await expect(
-      store.appendEvents(session.id, 1, [created, created]),
-    ).rejects.toMatchObject({
+    const write = store.appendEvents(session.id, 1, [created, created]);
+    await expect(write).rejects.toMatchObject({
       message: "POSTGRES_STORAGE_FAILED",
       retryable: false,
     });
     expect(fake.calls.at(-1)?.statement).toBe("ROLLBACK");
-    expect(fake.calls.some(({ statement }) => statement === "COMMIT")).toBe(
-      false,
+    const committed = fake.calls.some(
+      ({ statement }) => statement === "COMMIT",
     );
+    expect(committed).toBe(false);
     expect(fake.releases).toEqual([false, false]);
   });
 
   it("discards the connection after an ambiguous commit without retry", async () => {
     const fake = scripted(ledger, [], [{}], [], new Error("lost response"));
     const store = await createPostgresRuntimeStore(fake.options);
-    await expect(store.createSession(session, created)).rejects.toMatchObject({
+    const write = store.createSession(session, created);
+    await expect(write).rejects.toMatchObject({
       code: "POSTGRES_COMMIT_UNKNOWN",
       retryable: false,
     });
@@ -198,9 +199,10 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
   it("fails closed on corrupt event envelopes and cursor gaps", async () => {
     const fake = scripted(ledger, [eventRow(2)]);
     const store = await createPostgresRuntimeStore(fake.options);
-    await expect(
-      store.readEvents({ sessionId: session.id, limit: 1 }),
-    ).rejects.toMatchObject({ code: "POSTGRES_INVALID_RECORD" });
+    const read = store.readEvents({ sessionId: session.id, limit: 1 });
+    await expect(read).rejects.toMatchObject({
+      code: "POSTGRES_INVALID_RECORD",
+    });
   });
 
   it("preserves JSON null and exact UTF-16 scope and key", async () => {
@@ -212,25 +214,20 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
       [],
     );
     const store = await createPostgresRuntimeStore(fake.options);
-    expect(await store.claimIdempotency("a\0", "\ud800", "f")).toEqual({
+    const claim = await store.claimIdempotency("a\0", "\ud800", "f");
+    expect(claim).toEqual({
       status: "completed",
       value: null,
     });
-    expect(fake.calls[2].parameters).toEqual([
-      "7400",
-      "7200",
-      "61000000",
-      "00d8",
-      "6600",
-    ]);
+    const parameters = fake.calls[2].parameters;
+    expect(parameters).toEqual(["7400", "7200", "61000000", "00d8", "6600"]);
   });
 
   it("rejects oversized identifiers without a database query", async () => {
     const fake = scripted(ledger);
     const store = await createPostgresRuntimeStore(fake.options);
-    await expect(
-      store.claimIdempotency("x".repeat(257), "k", "f"),
-    ).rejects.toThrow(TypeError);
+    const claim = store.claimIdempotency("x".repeat(257), "k", "f");
+    await expect(claim).rejects.toThrow(TypeError);
     expect(fake.calls).toHaveLength(1);
   });
 
