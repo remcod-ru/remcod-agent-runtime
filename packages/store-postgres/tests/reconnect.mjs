@@ -12,6 +12,13 @@ import { openTestStore } from "./psql-pool.mjs";
 const store = await openTestStore("reconnect-fixture");
 const id = createId("SessionId", "reconnect");
 const now = "2026-08-30T00:00:00.000Z";
+const managedId = createId("SessionId", "managed-reconnect");
+const pendingEffect = {
+  key: "pending",
+  capability: "write",
+  input: { draft: true },
+};
+const doneEffect = { key: "completed", capability: "read", input: null };
 const revisions = {
   agentRevision: "agent-v1",
   configRevision: "config-v1",
@@ -85,6 +92,42 @@ if (process.argv[2] === "write") {
   );
   await store.claimIdempotency("scope", "key", "fingerprint");
   await store.completeIdempotency("scope", "key", null);
+  const managed = { ...session, id: managedId };
+  await store.createSession(managed, {
+    id: createId("EventId", "managed-created"),
+    type: "session.created",
+    correlationId: "reconnect",
+    occurredAt: now,
+    data: { session: managed },
+  });
+  const lease = await store.acquireLease({
+    sessionId: managedId,
+    ownerId: "old-worker",
+    ttlMs: 60000,
+  });
+  assert.ok(lease);
+  await store.compareAndSetLeasedSession(
+    lease,
+    0,
+    { status: "running", updatedAt: now },
+    [
+      {
+        id: createId("EventId", "managed-running"),
+        type: "session.status_changed",
+        correlationId: "reconnect",
+        occurredAt: now,
+        data: { from: "idle", to: "running" },
+      },
+    ],
+  );
+  assert.deepEqual(await store.claimFencedEffect(lease, pendingEffect), {
+    status: "claimed",
+  });
+  assert.deepEqual(await store.claimFencedEffect(lease, doneEffect), {
+    status: "claimed",
+  });
+  await store.completeFencedEffect(lease, doneEffect, null);
+  await store.releaseLease(lease);
 } else if (process.argv[2] === "read") {
   const current = await store.getSession(id);
   assert.equal(current?.lastEventCursor, 3);
@@ -117,7 +160,26 @@ if (process.argv[2] === "write") {
     status: "completed",
     value: null,
   });
-  console.log("RuntimeStore and checkpoint database restart passed");
+  const lease = await store.acquireLease({
+    sessionId: managedId,
+    ownerId: "new-worker",
+    ttlMs: 60000,
+  });
+  assert.ok(lease);
+  assert.equal(lease.fencingToken, 2);
+  assert.deepEqual(await store.claimFencedEffect(lease, pendingEffect), {
+    status: "needs_resolution",
+    claimFencingToken: 1,
+  });
+  assert.deepEqual(await store.claimFencedEffect(lease, doneEffect), {
+    status: "completed",
+    value: null,
+  });
+  await assert.rejects(store.completeFencedEffect(lease, pendingEffect, null), {
+    code: "FENCED_EFFECT_NOT_CLAIMED",
+  });
+  await store.releaseLease(lease);
+  console.log("RuntimeStore, checkpoint and fenced effects restart passed");
 } else {
   throw new Error("Expected write or read");
 }

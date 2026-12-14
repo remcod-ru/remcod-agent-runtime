@@ -1,9 +1,10 @@
-# PostgreSQL storage — Phase 2 / R2.2–R2.4
+# PostgreSQL storage — Phase 2 / R2.2–R2.5
 
 Versioned schema, migration tooling and an initial RuntimeStore adapter over
 an explicitly injected PostgreSQL pool. The adapter does not depend on a
 specific driver. R2.4 adds an inspection-only checkpoint storage boundary.
-Executable continuation, lease execution, recovery and production deployment
+R2.5 adds an explicit fenced storage boundary. Executable continuation,
+worker orchestration, external effect reconciliation and production deployment
 remain out of scope.
 
 ## RuntimeStore adapter (draft)
@@ -57,7 +58,7 @@ An application driver/pool, independent review and R2.4–R2.7 remain separate.
 
 ## Inspection checkpoint storage (R2.4, first slice)
 
-The factory returns the additive `CheckpointRuntimeStore` capability.
+The factory returns `FencedRuntimeStore`, extending `CheckpointRuntimeStore`.
 `compareAndSetSessionWithCheckpoint` checks both the expected session version
 and event cursor under the same row lock. It requires at least one new event.
 The session update, event batch and immutable checkpoint row are committed in
@@ -93,9 +94,44 @@ proof that it was reconstructed from history. Observed tail usage is not an
 authoritative cost or execution budget: unsuccessful model responses can
 consume tokens without a model.completed event. Waiting-input status does
 not reconstruct pending approval/request contents from the prefix. Automatic
-checkpoint creation from live execution, executable continuation, leases,
-fencing and authoritative budgets remain separate gates. Neither API calls
+checkpoint creation from live execution, executable continuation,
+worker integration and authoritative budgets remain separate gates. Neither API calls
 a provider or tool. No execution resume is enabled.
+
+## Managed execution storage (R2.5, first slice)
+
+A trusted worker acquires a session lease with a unique owner ID and a TTL
+between 1 and 300 seconds. A successful acquisition returns scope, session,
+owner, monotonic fencing token and an expiry hint. Active acquisition returns
+null, even for the same owner. Renew never shortens a lease. Release and
+expiry clear ownership without deleting the token row. An expired lease can
+also be taken over lazily by the next acquire. Every operation uses the
+PostgreSQL clock; a supplied expiry hint is never authority.
+
+Only a fresh idle session at version 0/cursor 1 can enter the managed mode.
+Once admitted, legacy CAS, append and checkpoint methods reject writes even
+after release. Leased variants require the matching scope, owner and token,
+and check lease validity under the session row lock before writing and again
+before returning to COMMIT. The session lock serializes ownership changes
+with writes; a takeover cannot overtake the last guarded commit. This is a
+storage linearization guarantee, not a guarantee of external exactly-once
+effects or a replacement for authentication.
+
+`claimFencedEffect` / `completeFencedEffect` bind an effect key, capability
+and canonical JSON input to the managed session. A new claim is exclusive;
+a conflicting input or capability is rejected, and completed JSON null
+remains a result. In-flight records from an earlier fencing epoch become
+durable `needs_resolution` when revisited. Neither the old worker nor a new
+worker may complete or replay that ambiguous effect through this API.
+Manual reconciliation is deliberately not implemented. Legacy generic
+idempotency remains separate; never mix the two execution modes.
+
+No worker is started automatically. Do not bind the existing unfenced agent
+loop to a managed session before it has a lease-aware execution adapter,
+pre-effect policy, heartbeat, cancellation and safe recovery. Quiesce older
+binaries before migration; the API guard does not prevent arbitrary SQL
+from a privileged database client. Scope comes from authenticated composition,
+not from model or HTTP request payload. A lease is not a bearer credential.
 
 ## Bootstrap
 
@@ -133,7 +169,9 @@ runtime roles should have only necessary table privileges, not DDL privileges.
   logic; distinguishes SQL NULL (no result) from JSON null.
 - checkpoints: reference a committed event boundary; later publication with CAS.
 - leases: durable fencing counter, nullable owner/expiry on release; never
-  delete lease rows as part of release. No lock acquisition API yet.
+  delete lease rows as part of release. Managed writes lock the session row.
+- fenced_effects: session-scoped claims, immutable completed result and
+  durable needs_resolution for ambiguous previous-epoch claims.
 - usage_entries: append-only causal records linked to event cursors; future
   metering and reservation semantics belong to R2.6.
 
