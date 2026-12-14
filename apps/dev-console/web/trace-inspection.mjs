@@ -181,6 +181,8 @@ export function summarizeTrace(events) {
   }
 
   return {
+    schemaVersion: 1,
+    kind: "remcod.run-inspection",
     counts,
     steps: [...steps.values()],
     elapsedMs: duration(first, last),

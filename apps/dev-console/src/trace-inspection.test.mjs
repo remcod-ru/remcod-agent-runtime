@@ -33,6 +33,9 @@ describe("read-only run inspector", () => {
     try {
       const page = await completed(service, scenario);
       const snapshot = summarizeTrace(page.events);
+      expect(snapshot.schemaVersion).toBe(1);
+      expect(snapshot.kind).toBe("remcod.run-inspection");
+      expect(summarizeTrace(page.events)).toEqual(snapshot);
       expect(snapshot.integrity).toEqual({
         valid: true,
         cursor: page.events.length,
