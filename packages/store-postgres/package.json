@@ -2,6 +2,11 @@
   "name": "@remcod/store-postgres",
   "version": "0.0.0",
   "private": true,
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "migrations/*.sql"
+  ],
   "type": "module",
   "exports": {
     ".": {

@@ -46,7 +46,10 @@ current versions and threat models before adopting third-party implementation.
 из локальных архивов с точными версиями зависимостей. Zod копируется из
 уже установленного дерева. Проверяем компиляцию TypeScript, ответ инструмента
 `add` во втором запросе модели, завершение сессии, вывод `{"answer":42}` и
-запрет глубокого импорта. Архивы не публикуются, пакеты остаются приватными.
+запрет глубокого импорта. Затем добавляем необязательный пакет
+`@remcod/store-postgres`, сверяем комплект SQL-миграций и проверяем отказ при
+пустом манифесте до подключения к БД. Архивы не публикуются, пакеты остаются
+приватными.
 
 Не ждать публикации для всей задачи #76:
 
@@ -59,6 +62,8 @@ current versions and threat models before adopting third-party implementation.
 
 Run `pnpm build && pnpm smoke:packed-sdk` to compile and run the basic
 read-only tool example outside the workspace using private local tarballs.
+It then installs the optional PostgreSQL adapter, compares its SQL migrations
+to the source set and checks rejection of an empty manifest without a database.
 No registry or API key is needed after frozen install. This is a prerequisite,
 not plugin conformance. Run the independent #76 plugin scenario on the exact RC
 **before** #71 publishes. Only the public registry install, contents and hash

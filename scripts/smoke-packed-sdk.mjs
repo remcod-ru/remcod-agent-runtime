@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { loadMigrations } from "./postgres.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const pnpm = process.env.npm_execpath;
@@ -33,6 +34,8 @@ try {
         pnpm,
         "--filter-prod",
         "@remcod/sdk...",
+        "--filter-prod",
+        "@remcod/store-postgres...",
         "pack",
         "--json",
         "--pack-destination",
@@ -52,12 +55,20 @@ try {
     dereference: true,
   });
   const overrides = { [`zod@${version}`]: "file:./zod" };
+  const migrations = loadMigrations();
+  const storeName = "@remcod/store-postgres";
   for (const { name, version, filename, files } of packed) {
     const paths = new Set(files.map((entry) => entry.path));
     for (const required of ["dist/index.js", "dist/index.d.ts"]) {
       assert.ok(paths.has(required), `${name} tarball missing ${required}`);
     }
     for (const file of paths) {
+      if (
+        name === storeName &&
+        migrations.some((m) => file === "migrations/" + m.name)
+      ) {
+        continue;
+      }
       assert.match(
         file,
         /^(?:LICENSE|README\.md|package\.json|dist\/(?:[\w-]+\/)*[\w-]+\.(?:js|d\.ts))$/,
@@ -69,27 +80,25 @@ try {
 
   const sdk = packed.find(({ name }) => name === "@remcod/sdk");
   assert.ok(sdk, "SDK tarball missing");
-  // Only the SDK is a direct dependency. Resolve exact internal versions
-  // from real tarballs and the existing pinned external dependency offline.
-  await writeFile(
-    path.join(consumer, "package.json"),
-    JSON.stringify({
-      private: true,
-      type: "module",
-      dependencies: { "@remcod/sdk": sdk.version },
-    }),
-  );
   await writeFile(
     path.join(consumer, "pnpm-workspace.yaml"),
     JSON.stringify({ overrides }),
   );
-  run([
-    pnpm,
-    "install",
-    "--offline",
-    "--ignore-scripts",
-    "--no-frozen-lockfile",
-  ]);
+  async function install(dependencies) {
+    await writeFile(
+      path.join(consumer, "package.json"),
+      JSON.stringify({ private: true, type: "module", dependencies }),
+    );
+    run([
+      pnpm,
+      "install",
+      "--offline",
+      "--ignore-scripts",
+      "--no-frozen-lockfile",
+    ]);
+  }
+  // The basic quickstart must work before adding optional storage.
+  await install({ "@remcod/sdk": sdk.version });
 
   for (const file of ["index.ts", "run.ts"]) {
     await copyFile(
@@ -124,8 +133,30 @@ try {
     });
   `,
   ]);
+  const store = packed.find(({ name }) => name === storeName);
+  assert.ok(store, "PostgreSQL store tarball missing");
+  await install({ "@remcod/sdk": sdk.version, [storeName]: store.version });
+  assert.deepEqual(
+    loadMigrations(
+      path.join(consumer, "node_modules", storeName, "migrations"),
+    ),
+    migrations,
+  );
+  // Check the installed adapter's public boundary without touching any DB.
+  run([
+    "--input-type=module",
+    "--eval",
+    `
+    import assert from "node:assert/strict";
+    import { createPostgresRuntimeStore } from "@remcod/store-postgres";
+    await assert.rejects(createPostgresRuntimeStore({
+      tenantId: "fixture", runtimeId: "offline", migrations: [],
+      pool: { connect() { assert.fail("Unexpected database connection"); } }
+    }), { code: "POSTGRES_SCHEMA_INCOMPATIBLE" });
+    `,
+  ]);
   console.log(
-    `packed SDK smoke passed (${packed.length} tarballs, external tool result 42)`,
+    `packed SDK smoke passed (${packed.length} tarballs, external tool result 42, ${migrations.length} verified migrations)`,
   );
 } finally {
   await rm(consumer, { recursive: true, force: true });
