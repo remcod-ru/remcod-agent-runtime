@@ -28,3 +28,8 @@ jobs:
         run: pnpm legal:licenses
       - name: PostgreSQL migration integration
         run: pnpm db:test
+      - name: Print fenced storage formatting patch on failure
+        if: failure()
+        run: |
+          pnpm exec prettier --write packages/runtime/src/lease.ts packages/runtime/src/lease.test.ts packages/store-postgres/src/index.ts packages/store-postgres/tests/store.integration.test.ts packages/store-postgres/tests/reconnect.mjs
+          git diff -- packages/runtime/src/lease.ts packages/runtime/src/lease.test.ts packages/store-postgres/src/index.ts packages/store-postgres/tests/store.integration.test.ts packages/store-postgres/tests/reconnect.mjs
