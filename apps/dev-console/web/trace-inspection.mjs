@@ -192,5 +192,7 @@ export function formatTraceDuration(ms) {
   if (ms === null) return "—";
   if (ms < 1000) return ms + " мс";
   if (ms < 60000) return (ms / 1000).toFixed(1) + " с";
-  return Math.floor(ms / 60000) + " мин " + Math.floor((ms % 60000) / 1000) + " с";
+  return (
+    Math.floor(ms / 60000) + " мин " + Math.floor((ms % 60000) / 1000) + " с"
+  );
 }

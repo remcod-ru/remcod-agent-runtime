@@ -28,8 +28,3 @@ jobs:
         run: pnpm legal:licenses
       - name: PostgreSQL migration integration
         run: pnpm db:test
-      - name: Print inspector formatting patch on failure
-        if: failure()
-        run: |
-          pnpm exec prettier --write apps/dev-console/src/server.mjs apps/dev-console/src/trace-inspection.test.mjs apps/dev-console/web/app.mjs apps/dev-console/web/trace-inspection.mjs docs/architecture/agent-capability-benchmarks.md
-          git diff -- apps/dev-console/src/server.mjs apps/dev-console/src/trace-inspection.test.mjs apps/dev-console/web/app.mjs apps/dev-console/web/trace-inspection.mjs docs/architecture/agent-capability-benchmarks.md

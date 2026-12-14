@@ -47,17 +47,19 @@ describe("read-only run inspector", () => {
         observedOutputTokens: 0,
       });
       expect(snapshot.steps).toHaveLength(2 + toolCount);
-      expect(snapshot.steps.every((step) => step.status === "completed"))
-        .toBe(true);
+      expect(snapshot.steps.every((step) => step.status === "completed")).toBe(
+        true,
+      );
       expect(snapshot.steps[0].kind).toBe("model");
       expect(snapshot.steps.at(-1).kind).toBe("model");
       expect(snapshot.elapsedMs).toBeGreaterThanOrEqual(0);
       expect(snapshot.steps.every((step) => step.durationMs >= 0)).toBe(true);
 
       const partial = summarizeTrace(
-        page.events.slice(0, page.events.findIndex((event) =>
-          event.type === "model.completed",
-        )),
+        page.events.slice(
+          0,
+          page.events.findIndex((event) => event.type === "model.completed"),
+        ),
       );
       expect(partial.integrity.valid).toBe(true);
       expect(partial.steps.at(-1).status).toBe("running");
@@ -83,8 +85,10 @@ describe("read-only run inspector", () => {
             },
           };
         }
-        if (event.type === "tool.completed" ||
-            event.type === "session.completed") {
+        if (
+          event.type === "tool.completed" ||
+          event.type === "session.completed"
+        ) {
           return { ...event, data: { ...event.data, output: marker } };
         }
         return event;
@@ -115,13 +119,24 @@ describe("read-only run inspector", () => {
     try {
       const page = await completed(service, "estimate");
       const original = page.events;
-      const duplicate = [...original.slice(0, 2), original[1], ...original.slice(2)];
+      const duplicate = [
+        ...original.slice(0, 2),
+        original[1],
+        ...original.slice(2),
+      ];
       expect(summarizeTrace(duplicate).integrity).toEqual({
-        valid: false, cursor: 2, error: "INVALID_EVENT_SEQUENCE",
+        valid: false,
+        cursor: 2,
+        error: "INVALID_EVENT_SEQUENCE",
       });
-      const foreign = [{ ...original[0] }, { ...original[1], sessionId: "foreign" }];
+      const foreign = [
+        { ...original[0] },
+        { ...original[1], sessionId: "foreign" },
+      ];
       expect(summarizeTrace(foreign).integrity.valid).toBe(false);
-      expect(summarizeTrace([original[0], original[2]]).integrity.valid).toBe(false);
+      expect(summarizeTrace([original[0], original[2]]).integrity.valid).toBe(
+        false,
+      );
       const orphan = {
         ...original[1],
         type: "step.completed",
@@ -165,8 +180,14 @@ describe("read-only run inspector", () => {
     const origin = await listenLocal(server, 0);
     try {
       const html = await (await fetch(origin)).text();
-      for (const id of ["trace-timeline", "event-filter", "event-search",
-        "raw-payloads", "export-inspection", "trace-integrity"]) {
+      for (const id of [
+        "trace-timeline",
+        "event-filter",
+        "event-search",
+        "raw-payloads",
+        "export-inspection",
+        "trace-integrity",
+      ]) {
         expect(html).toContain('id="' + id + '"');
       }
       const module = await fetch(origin + "/trace-inspection.mjs");

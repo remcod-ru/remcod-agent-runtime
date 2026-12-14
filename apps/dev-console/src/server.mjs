@@ -9,7 +9,10 @@ import { createPlayground, PlaygroundError } from "./service.mjs";
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/app.mjs", ["app.mjs", "text/javascript; charset=utf-8"]],
-  ["/trace-inspection.mjs", ["trace-inspection.mjs", "text/javascript; charset=utf-8"]],
+  [
+    "/trace-inspection.mjs",
+    ["trace-inspection.mjs", "text/javascript; charset=utf-8"],
+  ],
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
 ]);
 
