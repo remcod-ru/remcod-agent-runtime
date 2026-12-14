@@ -1,6 +1,8 @@
 import { createId, type NewEvent, type Session } from "@remcod/protocol";
 import {
   CursorConflictError,
+  readCheckpointTail,
+  type CheckpointDraft,
   IdempotencyStateError,
   SessionAlreadyExistsError,
   VersionConflictError,
@@ -63,6 +65,26 @@ function hex(value: string): string {
   return Buffer.from(value, "utf16le").toString("hex");
 }
 
+const inspectionDraft: CheckpointDraft = {
+  formatVersion: 1,
+  protocolVersion: "1",
+  revisions: {
+    agentRevision: "agent-v1",
+    configRevision: "config-v1",
+    modelFingerprint: "a".repeat(64),
+    toolsFingerprint: "b".repeat(64),
+  },
+  state: { kind: "inspection", turns: [], steps: [] },
+  budgetState: {
+    steps: 0,
+    modelCalls: 0,
+    toolCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+  },
+};
+
 describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
   "real isolated PostgreSQL RuntimeStore",
   () => {
@@ -78,6 +100,139 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         VersionConflictError,
       },
     );
+
+    it("publishes a checkpoint and CAS events in the same commit", async () => {
+      const tenant = testScope();
+      const store = await openTestStore(tenant);
+      const { session, created } = fixture();
+      await store.createSession(session, created);
+      const query = {
+        sessionId: session.id,
+        revisions: inspectionDraft.revisions,
+      };
+      expect(await store.readLatestCheckpoint(query)).toBeNull();
+      const checkpoint = await store.compareAndSetSessionWithCheckpoint({
+        sessionId: session.id,
+        expectedVersion: 0,
+        expectedCursor: 1,
+        update: { status: "running", updatedAt: NOW },
+        events: [event("checkpoint")],
+        checkpoint: inspectionDraft,
+      });
+      expect(checkpoint.session).toMatchObject({
+        status: "running",
+        version: 1,
+        lastEventCursor: 2,
+      });
+      const reopened = await openTestStore(tenant);
+      expect(await reopened.readLatestCheckpoint(query)).toEqual(checkpoint);
+      const foreign = await openTestStore(testScope());
+      expect(await foreign.readLatestCheckpoint(query)).toBeNull();
+      await store.appendEvents(session.id, 2, [event("tail-a"), event("tail-b")]);
+      const tail = [];
+      for await (const item of readCheckpointTail(reopened, checkpoint, query, 1)) {
+        tail.push(item.cursor);
+      }
+      expect(tail).toEqual([3, 4]);
+    });
+
+    it("rejects stale checkpoint cursor even if CAS version still matches", async () => {
+      const store = await openTestStore();
+      const { session, created } = fixture();
+      await store.createSession(session, created);
+      await store.appendEvents(session.id, 1, [event("concurrent-append")]);
+      const before = await store.getSession(session.id);
+      const write = store.compareAndSetSessionWithCheckpoint({
+        sessionId: session.id,
+        expectedVersion: 0,
+        expectedCursor: 1,
+        update: { status: "running", updatedAt: NOW },
+        events: [event("stale-checkpoint")],
+        checkpoint: inspectionDraft,
+      });
+      await expect(write).rejects.toBeInstanceOf(CursorConflictError);
+      expect(await store.getSession(session.id)).toEqual(before);
+      const query = {
+        sessionId: session.id,
+        revisions: inspectionDraft.revisions,
+      };
+      expect(await store.readLatestCheckpoint(query)).toBeNull();
+    });
+
+    it("rolls back CAS and events when checkpoint insertion fails", async () => {
+      const store = await openTestStore();
+      const { session, created } = fixture();
+      const before = await store.createSession(session, created);
+      await testSql(
+        "ALTER TABLE remcod_runtime.checkpoints ADD CONSTRAINT integration_reject_checkpoint " +
+          "CHECK (agent_revision <> decode('720065006a00650063007400', 'hex'))",
+      );
+      try {
+        const write = store.compareAndSetSessionWithCheckpoint({
+          sessionId: session.id,
+          expectedVersion: 0,
+          expectedCursor: 1,
+          update: { status: "running", updatedAt: NOW },
+          events: [event("rolled-back")],
+          checkpoint: {
+            ...inspectionDraft,
+            revisions: { ...inspectionDraft.revisions, agentRevision: "reject" },
+          },
+        });
+        await expect(write).rejects.toMatchObject({
+          code: "POSTGRES_STORAGE_FAILED",
+        });
+        expect(await store.getSession(session.id)).toEqual(before);
+        const history = await store.readEvents({ sessionId: session.id });
+        expect(history.events.map((item) => item.cursor)).toEqual([1]);
+        const query = {
+          sessionId: session.id,
+          revisions: inspectionDraft.revisions,
+        };
+        expect(await store.readLatestCheckpoint(query)).toBeNull();
+      } finally {
+        await testSql(
+          "ALTER TABLE remcod_runtime.checkpoints DROP CONSTRAINT integration_reject_checkpoint",
+        );
+      }
+    });
+
+    it("rejects incompatible revisions and malformed persisted checkpoints", async () => {
+      const tenant = testScope();
+      const store = await openTestStore(tenant);
+      const { session, created } = fixture();
+      await store.createSession(session, created);
+      await store.compareAndSetSessionWithCheckpoint({
+        sessionId: session.id,
+        expectedVersion: 0,
+        expectedCursor: 1,
+        update: { status: "running", updatedAt: NOW },
+        events: [event("checkpoint")],
+        checkpoint: inspectionDraft,
+      });
+      const query = {
+        sessionId: session.id,
+        revisions: inspectionDraft.revisions,
+      };
+      const incompatible = store.readLatestCheckpoint({
+        ...query,
+        revisions: { ...query.revisions, configRevision: "changed" },
+      });
+      await expect(incompatible).rejects.toMatchObject({
+        code: "CHECKPOINT_INCOMPATIBLE",
+      });
+      await testSql(
+        "UPDATE remcod_runtime.checkpoints SET budget_state = '{}'::json " +
+          "WHERE tenant_id = decode($1, 'hex') " +
+          "AND runtime_id = decode($2, 'hex') " +
+          "AND session_id = decode($3, 'hex')",
+        [hex(tenant), hex("runtime"), hex(session.id)],
+      );
+      const corrupted = store.readLatestCheckpoint(query);
+      await expect(corrupted).rejects.toMatchObject({
+        code: "POSTGRES_INVALID_RECORD",
+      });
+    });
 
     it("isolates tenants and runtimes with identical keys", async () => {
       const tenant = testScope();

@@ -1,10 +1,10 @@
-# PostgreSQL storage — Phase 2 / R2.2–R2.3
+# PostgreSQL storage — Phase 2 / R2.2–R2.4
 
 Versioned schema, migration tooling and an initial RuntimeStore adapter over
 an explicitly injected PostgreSQL pool. The adapter does not depend on a
-specific driver. Checkpoints, lease execution, recovery and production
-deployment remain out of scope. R2.3 requires the real PostgreSQL conformance, contention and restart
-checks described below before acceptance.
+specific driver. R2.4 adds an inspection-only checkpoint storage boundary.
+Executable continuation, lease execution, recovery and production deployment
+remain out of scope.
 
 ## RuntimeStore adapter (draft)
 
@@ -54,6 +54,36 @@ one connection per checkout. It is not a production pool or an application
 dependency. The command refuses non-test Compose project names; the existing
 integration runner creates the isolated environment and removes its volumes.
 An application driver/pool, independent review and R2.4–R2.7 remain separate.
+
+## Inspection checkpoint storage (R2.4, first slice)
+
+The factory returns the additive `CheckpointRuntimeStore` capability.
+`compareAndSetSessionWithCheckpoint` checks both the expected session version
+and event cursor under the same row lock. It requires at least one new event.
+The session update, event batch and immutable checkpoint row are committed in
+one transaction. Any validation or database failure rolls back the entire
+publication. The caller supplies a trusted, validated inspection projection and
+budget snapshot; model output is not an authoritative checkpoint producer.
+
+`formatVersion: 1` is the checkpoint format version, separate from protocol v1.
+The envelope binds agent/config revisions and exact SHA-256 model/tool
+fingerprints supplied by trusted composition. The typed snapshot contains
+turns, steps and budget counters. Read validation checks row/envelope
+identity, session scope, committed cursor/version bounds, schema and exact
+compatibility. Missing checkpoint returns null. Incompatible or malformed
+latest checkpoint fails closed; the caller must explicitly choose a reviewed
+rebuild policy instead of silently resuming older state.
+
+`readCheckpointTail` from `@remcod/runtime` reads only the captured committed
+prefix after a compatible checkpoint in pages of 1–1000 records. It rejects
+gaps, cross-session records, malformed records and inconsistent pagination.
+New events committed during inspection are outside this prefix.
+
+The snapshot is inspection-only, not an executable continuation or proof that
+its projection was reconstructed from history. Automatic checkpoint creation
+from live execution, full tail reduction, authoritative budgets, wait
+continuation, leases/fencing and recovery of ambiguous effects are separate
+gates. Neither API can call a provider or tool. No execution resume is enabled.
 
 ## Bootstrap
 
