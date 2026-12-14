@@ -1,0 +1,64 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f3f4f4;
+  --surface: #fff;
+  --ink: #171b1b;
+  --muted: #656e70;
+  --line: #e0e4e4;
+  --accent: #bff235;
+  --accent-ink: #172109;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #131515; --surface: #1d2020; --ink: #f0f3f3; --muted: #a4afaf; --line: #343939; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+.top { height: 66px; padding: 0 28px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); background: var(--surface); }
+.brand { font-weight: 850; letter-spacing: -.06em; font-size: 23px; }
+.sub { margin-left: 14px; color: var(--muted); font-size: 13px; }
+.pill { font-size: 11px; font-weight: 650; letter-spacing: .04em; border: 1px solid var(--line); padding: 6px 10px; border-radius: 999px; white-space: nowrap; }
+.shell { max-width: 1440px; margin: auto; padding: 24px; display: grid; grid-template-columns: minmax(270px, 330px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 22px; min-width: 0; }
+.workspace { display: grid; gap: 20px; min-width: 0; }
+h1 { margin: 0 0 8px; font-size: 23px; letter-spacing: -.04em; }
+h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.controls h2 { margin: 25px 0 12px; }
+.muted { color: var(--muted); line-height: 1.5; font-size: 13px; }
+label { display: block; font-size: 12px; font-weight: 650; margin: 16px 0 7px; }
+select, textarea, button { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+select, textarea { width: 100%; padding: 11px; }
+textarea { resize: vertical; }
+button { min-height: 40px; padding: 8px 13px; cursor: pointer; font-size: 13px; font-weight: 650; }
+button:disabled { opacity: .43; cursor: default; }
+button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #76a913; outline-offset: 3px; }
+.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.actions { display: flex; gap: 8px; margin-top: 16px; }
+.actions button { flex: 1; }
+.sample { font-size: 13px; line-height: 1.5; border-left: 2px solid #89b928; padding-left: 10px; }
+.tool-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-list code { font-size: 11px; border-radius: 6px; border: 1px solid var(--line); padding: 6px; }
+.history { display: grid; gap: 5px; max-height: 260px; overflow: auto; }
+.history button { text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.history button[aria-current="true"] { border-color: #89b928; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+pre { margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+#output { min-height: 120px; max-height: 440px; overflow: auto; }
+.metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
+.metrics span { display: block; font-size: 11px; color: var(--muted); }
+.metrics strong { display: block; font-size: 24px; margin-top: 5px; font-variant-numeric: tabular-nums; }
+#events { list-style: none; padding: 0; margin: 10px 0 0; max-height: 480px; overflow-y: auto; }
+#events li { border-top: 1px solid var(--line); padding: 10px 2px; }
+#events summary { cursor: pointer; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+#events pre { font-size: 11px; color: var(--muted); }
+#error { color: #b74141; font-size: 13px; overflow-wrap: anywhere; }
+footer { color: var(--muted); font-size: 12px; text-align: center; padding: 10px 20px 24px; }
+@media (max-width: 760px) {
+  .shell { display: flex; flex-direction: column; padding: 12px; gap: 12px; }
+  .controls, .workspace { width: 100%; }
+  .top { padding: 0 14px; }
+  .sub { display: none; }
+  .panel { padding: 16px; }
+  select, textarea, button { min-height: 44px; }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@remcod/dev-console",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=../../.env.playground src/server.mjs"
+  },
+  "dependencies": {
+    "@remcod/sdk": "workspace:*"
+  }
+}

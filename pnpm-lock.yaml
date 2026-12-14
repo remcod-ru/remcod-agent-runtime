@@ -30,6 +30,12 @@ importers:
         specifier: 4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@vitest/coverage-v8@4.1.11)(vite@8.2.2)
 
+  apps/dev-console:
+    dependencies:
+      "@remcod/sdk":
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   examples/basic-agent:
     dependencies:
       "@remcod/sdk":

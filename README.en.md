@@ -54,6 +54,18 @@ checkout because the Docker CLI is unavailable.
 See the [full contributor guide](docs/guides/contributor-quickstart.md) for
 individual commands and troubleshooting.
 
+## Agent Playground
+
+Run the local browser pilot after installing dependencies:
+
+```sh
+pnpm playground
+```
+
+Open http://127.0.0.1:8787. The deterministic demo needs no API key.
+The optional live mode uses OpenAI Responses API with server-side credentials.
+See [Agent Playground](apps/dev-console/README.md) for boundaries and setup.
+
 ## Packages
 
 | Package                     | Phase 1 responsibility                                                                 |
