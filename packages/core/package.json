@@ -2,6 +2,10 @@
   "name": "@remcod/core",
   "version": "0.0.0",
   "private": true,
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts"
+  ],
   "type": "module",
   "exports": {
     ".": {

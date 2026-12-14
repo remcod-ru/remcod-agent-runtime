@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  copyFile,
+  cp,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const pnpm = process.env.npm_execpath;
+assert.ok(pnpm, "Use pnpm smoke:packed-sdk");
+const consumer = await mkdtemp(path.join(tmpdir(), "remcod-consumer-"));
+
+function run(args, cwd = consumer) {
+  return execFileSync(process.execPath, args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+}
+
+try {
+  const packed = JSON.parse(
+    run(
+      [
+        pnpm,
+        "--filter-prod",
+        "@remcod/sdk...",
+        "pack",
+        "--json",
+        "--pack-destination",
+        consumer,
+      ],
+      root,
+    ),
+  );
+  // Frozen workspace installs don't guarantee cached registry metadata.
+  // Copy (do not link) the only production dependency outside this graph.
+  const zod = path.join(root, "node_modules/zod");
+  const { version } = JSON.parse(
+    await readFile(path.join(zod, "package.json"), "utf8"),
+  );
+  await cp(zod, path.join(consumer, "zod"), {
+    recursive: true,
+    dereference: true,
+  });
+  const overrides = { [`zod@${version}`]: "file:./zod" };
+  for (const { name, version, filename, files } of packed) {
+    const paths = new Set(files.map((entry) => entry.path));
+    for (const required of ["dist/index.js", "dist/index.d.ts"]) {
+      assert.ok(paths.has(required), `${name} tarball missing ${required}`);
+    }
+    for (const file of paths) {
+      assert.match(
+        file,
+        /^(?:LICENSE|README\.md|package\.json|dist\/(?:[\w-]+\/)*[\w-]+\.(?:js|d\.ts))$/,
+        `Unexpected file in ${name}: ${file}`,
+      );
+    }
+    overrides[`${name}@${version}`] = "file:" + path.basename(filename);
+  }
+
+  const sdk = packed.find(({ name }) => name === "@remcod/sdk");
+  assert.ok(sdk, "SDK tarball missing");
+  // Only the SDK is a direct dependency. Resolve exact internal versions
+  // from real tarballs and the existing pinned external dependency offline.
+  await writeFile(
+    path.join(consumer, "package.json"),
+    JSON.stringify({
+      private: true,
+      type: "module",
+      dependencies: { "@remcod/sdk": sdk.version },
+    }),
+  );
+  await writeFile(
+    path.join(consumer, "pnpm-workspace.yaml"),
+    JSON.stringify({ overrides }),
+  );
+  run([
+    pnpm,
+    "install",
+    "--offline",
+    "--ignore-scripts",
+    "--no-frozen-lockfile",
+  ]);
+
+  for (const file of ["index.ts", "run.ts"]) {
+    await copyFile(
+      path.join(root, "examples/basic-agent/src", file),
+      path.join(consumer, file),
+    );
+  }
+  run([
+    path.join(root, "node_modules/typescript/bin/tsc"),
+    "--strict",
+    "--target",
+    "ES2024",
+    "--module",
+    "NodeNext",
+    "run.ts",
+  ]);
+  assert.equal(run(["run.js"]).trim(), '{"answer":42}');
+  run([
+    "--input-type=module",
+    "--eval",
+    `
+    import assert from "node:assert/strict";
+    import { runBasicAgent } from "./index.js";
+    const result = await runBasicAgent();
+    assert.equal(result.modelRequestCount, 2);
+    assert.ok(result.secondRequestMessages.some(message =>
+      message.role === "tool" && message.toolCallId === "call-add" && message.content === 42
+    ));
+    assert.equal(result.eventTypes.at(-1), "session.completed");
+    await assert.rejects(import("@remcod/sdk/dist/index.js"), {
+      code: "ERR_PACKAGE_PATH_NOT_EXPORTED"
+    });
+  `,
+  ]);
+  console.log(
+    `packed SDK smoke passed (${packed.length} tarballs, external tool result 42)`,
+  );
+} finally {
+  await rm(consumer, { recursive: true, force: true });
+}

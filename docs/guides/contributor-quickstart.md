@@ -46,12 +46,17 @@ pnpm test
 pnpm test:coverage
 pnpm build
 pnpm smoke:exports
+pnpm smoke:packed-sdk
 pnpm legal:licenses
 ```
 
 `pnpm smoke:exports` imports supported public package specifiers in a child Node
 process. It does **not** build them, so run `pnpm build` first in a fresh clone. The
 smoke is stronger than checking that an export target file merely exists.
+`pnpm smoke:packed-sdk` also packs the SDK dependency graph, installs it in
+an isolated temporary consumer offline, then compiles and runs the basic
+example. See [SDK acceptance](../architecture/agent-capability-benchmarks.md)
+for the separate pre-release and post-publication gates.
 `pnpm legal:licenses` runs source/secret/privacy checks and rejects configured
 restrictive dependency-license identifiers.
 

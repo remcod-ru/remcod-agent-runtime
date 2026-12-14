@@ -39,6 +39,31 @@ current versions and threat models before adopting third-party implementation.
 7. R10 #64–77: versioned SDK/CLI, provider adapters, plugin lifecycle,
    conformance kit, reviewed compatibility, provenance and release gates.
 
+## Приёмка SDK до релиза / SDK acceptance before release
+
+`pnpm build && pnpm smoke:packed-sdk` проверяет основной пример вне workspace.
+Временный проект устанавливает только публичную точку входа `@remcod/sdk`
+из локальных архивов с точными версиями зависимостей. Zod копируется из
+уже установленного дерева. Проверяем компиляцию TypeScript, ответ инструмента
+`add` во втором запросе модели, завершение сессии, вывод `{"answer":42}` и
+запрет глубокого импорта. Архивы не публикуются, пакеты остаются приватными.
+
+Не ждать публикации для всей задачи #76:
+
+1. **До #71** на точном RC после #72–75 проверить создание плагина через
+   SDK, conformance, установку из доверенного локального реестра, запуск,
+   аудит и происхождение. Обычный пример с инструментом не заменяет этот
+   сценарий, независимых разработчиков и проверку durable quickstart.
+2. **После публикации в #71** повторить сценарий #76 с опубликованными
+   архивами, сверить состав и контрольные суммы с проверенным RC.
+
+Run `pnpm build && pnpm smoke:packed-sdk` to compile and run the basic
+read-only tool example outside the workspace using private local tarballs.
+No registry or API key is needed after frozen install. This is a prerequisite,
+not plugin conformance. Run the independent #76 plugin scenario on the exact RC
+**before** #71 publishes. Only the public registry install, contents and hash
+comparison require the published artifacts. Neither step waives the other.
+
 ## Present test slice
 
 The existing Playground run inspector is a dependency-free read-only client
