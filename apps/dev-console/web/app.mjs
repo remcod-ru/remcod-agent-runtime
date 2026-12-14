@@ -27,7 +27,11 @@ async function request(path, body) {
         };
   const response = await fetch(path, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? "HTTP_" + response.status);
+  if (!response.ok) {
+    const error = new Error(data.error ?? "HTTP_" + response.status);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -52,13 +56,11 @@ function showRun(run) {
       ? "Останавливается"
       : states[run.status] ?? run.status;
   byId("question").textContent = run.prompt;
-  byId("output").textContent = run.error
-    ? JSON.stringify(run.error, null, 2)
-    : run.output === null
-      ? "—"
-      : typeof run.output === "string"
-        ? run.output
-        : JSON.stringify(run.output, null, 2);
+  const value = run.error ?? run.output;
+  let formatted = "—";
+  if (typeof value === "string") formatted = value;
+  else if (value !== null) formatted = JSON.stringify(value, null, 2);
+  byId("output").textContent = formatted;
   byId("input-tokens").textContent = run.usage?.inputTokens ?? "—";
   byId("output-tokens").textContent = run.usage?.outputTokens ?? "—";
   cancel.disabled = run.status !== "running" || run.cancellationRequested;
@@ -89,7 +91,8 @@ async function updateHistory() {
   for (const run of runs) {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = (states[run.status] ?? run.status) + " · " + run.prompt;
+    const status = states[run.status] ?? run.status;
+    button.textContent = status + " · " + run.prompt;
     button.title = run.prompt;
     if (run.id === selected) button.setAttribute("aria-current", "true");
     button.addEventListener("click", () => selectRun(run.id));
@@ -105,14 +108,20 @@ async function refresh(ticket, id) {
     if (generation !== ticket) return;
     showRun(page.run);
     addEvents(page.events);
-    await updateHistory();
+    const runs = await updateHistory();
     if (generation !== ticket) return;
-    if (page.nextCursor !== null || page.run.status === "running") {
+    const active = runs.some((run) => run.status === "running");
+    if (page.nextCursor !== null || page.run.status === "running" || active) {
       timer = setTimeout(() => refresh(ticket, id), 350);
     }
   } catch (error) {
     if (generation !== ticket) return;
     errorMessage(error);
+    if (error.status === 404) {
+      const runs = await updateHistory().catch(() => []);
+      if (generation === ticket && runs.length) selectRun(runs[0].id);
+      return;
+    }
     timer = setTimeout(() => refresh(ticket, id), 1500);
   }
 }

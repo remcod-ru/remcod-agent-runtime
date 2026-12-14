@@ -120,7 +120,7 @@ describe("local agent playground", () => {
     }
   });
 
-  it("round-trips model calls, reasoning items and actual tool outputs", async () => {
+  it("round-trips Responses items and actual tool output", async () => {
     const requests = [];
     const reasoning = {
       type: "reasoning",
@@ -135,9 +135,8 @@ describe("local agent playground", () => {
     const service = live(async (url, options) => {
       expect(url).toBe("https://api.openai.com/v1/responses");
       expect(options.redirect).toBe("error");
-      expect(options.headers.Authorization).toBe(
-        "Bearer " + fixtureCredential,
-      );
+      const auth = options.headers.Authorization;
+      expect(auth).toBe("Bearer " + fixtureCredential);
       const body = JSON.parse(options.body);
       requests.push(body);
       expect(body.store).toBe(false);
@@ -181,7 +180,7 @@ describe("local agent playground", () => {
     }
   });
 
-  it("rejects malformed or unavailable live input before execution", async () => {
+  it("rejects malformed or unavailable live input", async () => {
     const service = createPlayground();
     await expect(
       service.start({ mode: "openai", prompt: "test" }),
@@ -196,7 +195,7 @@ describe("local agent playground", () => {
     await service.close();
   });
 
-  it("serializes active runs and propagates cancellation to the provider", async () => {
+  it("serializes runs and propagates cancellation", async () => {
     let entered;
     const called = new Promise((resolve) => {
       entered = resolve;
@@ -226,14 +225,17 @@ describe("local agent playground", () => {
       const page = await finish(service, run.id);
       expect(page.run.status).toBe("cancelled");
       expect(page.events.at(-1).type).toBe("session.cancelled");
-      const next = await service.start({ mode: "demo", scenario: "estimate" });
+      const next = await service.start({
+        mode: "demo",
+        scenario: "estimate",
+      });
       expect((await finish(service, next.id)).run.status).toBe("completed");
     } finally {
       await service.close();
     }
   });
 
-  it("sanitizes provider failures and avoids automatic paid retries", async () => {
+  it("sanitizes failures and avoids automatic paid retries", async () => {
     let calls = 0;
     const service = live(async () => {
       calls += 1;
@@ -256,16 +258,17 @@ describe("local agent playground", () => {
     }
   });
 
-  it("rejects malformed tool arguments without executing a tool", async () => {
+  it("rejects malformed tool arguments before execution", async () => {
     const service = live(async () => reply([functionCall("call_bad", "{")]));
     try {
       const run = await service.start({ mode: "openai", prompt: "Test" });
       const page = await finish(service, run.id);
       expect(page.run.status).toBe("failed");
-      expect(page.run.error.providerCode).toBe("OPENAI_INVALID_TOOL_ARGUMENTS");
-      expect(page.events.some((event) => event.type === "tool.started")).toBe(
-        false,
+      expect(page.run.error.providerCode).toBe(
+        "OPENAI_INVALID_TOOL_ARGUMENTS",
       );
+      const started = page.events.some((event) => event.type === "tool.started");
+      expect(started).toBe(false);
     } finally {
       await service.close();
     }
@@ -276,7 +279,8 @@ describe("local agent playground", () => {
     try {
       const ids = [];
       for (let i = 0; i < 21; i += 1) {
-        const run = await service.start({ mode: "demo", scenario: "estimate" });
+        const input = { mode: "demo", scenario: "estimate" };
+        const run = await service.start(input);
         ids.push(run.id);
         expect((await finish(service, run.id)).run.status).toBe("completed");
       }
@@ -289,7 +293,7 @@ describe("local agent playground", () => {
     }
   });
 
-  it("serves a real loopback UI, run API and paginated event history", async () => {
+  it("serves loopback UI, run API and event history", async () => {
     const service = createPlayground();
     await httpFixture(service, async (base) => {
       const html = await fetch(base);
@@ -320,13 +324,12 @@ describe("local agent playground", () => {
         base + "/api/runs/" + run.id + "?after=1&after=2",
       );
       expect(invalid.status).toBe(400);
-      expect((await post(base, "/api/runs/" + run.id + "/cancel", [])).status).toBe(
-        400,
-      );
+      const cancel = await post(base, "/api/runs/" + run.id + "/cancel", []);
+      expect(cancel.status).toBe(400);
     });
   });
 
-  it("rejects foreign origins, rebinding hosts and invalid bodies", async () => {
+  it("rejects foreign origins, hosts and invalid bodies", async () => {
     const service = createPlayground();
     await httpFixture(service, async (base) => {
       const foreign = await post(
@@ -377,7 +380,7 @@ describe("Responses adapter fail-closed boundaries", () => {
     });
   }
 
-  it("rejects refusals, incomplete responses and missing reasoning state", async () => {
+  it("rejects refusal, incomplete and missing reasoning state", async () => {
     const signal = new AbortController().signal;
     const refusal = {
       ...finalMessage(""),
@@ -399,7 +402,7 @@ describe("Responses adapter fail-closed boundaries", () => {
     ).rejects.toThrow("OPENAI_MISSING_REASONING_STATE");
   });
 
-  it("rejects calls exceeding tool budget and duplicate call identities", async () => {
+  it("rejects over-budget calls and duplicate IDs", async () => {
     const signal = new AbortController().signal;
     const noBudget = {
       ...request,

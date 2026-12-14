@@ -159,7 +159,8 @@ async function main() {
   process.once("SIGTERM", stop);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const entrypoint = process.argv[1];
+if (entrypoint && import.meta.url === pathToFileURL(entrypoint).href) {
   main().catch(() => {
     console.error("Playground startup failed. Check port and configuration.");
     process.exitCode = 1;
