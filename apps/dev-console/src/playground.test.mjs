@@ -264,10 +264,10 @@ describe("local agent playground", () => {
       const run = await service.start({ mode: "openai", prompt: "Test" });
       const page = await finish(service, run.id);
       expect(page.run.status).toBe("failed");
-      expect(page.run.error.providerCode).toBe(
-        "OPENAI_INVALID_TOOL_ARGUMENTS",
+      expect(page.run.error.providerCode).toBe("OPENAI_INVALID_TOOL_ARGUMENTS");
+      const started = page.events.some(
+        (event) => event.type === "tool.started",
       );
-      const started = page.events.some((event) => event.type === "tool.started");
       expect(started).toBe(false);
     } finally {
       await service.close();

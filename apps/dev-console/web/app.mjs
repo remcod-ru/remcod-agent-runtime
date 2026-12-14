@@ -54,7 +54,7 @@ function showRun(run) {
   byId("status").textContent =
     run.status === "running" && run.cancellationRequested
       ? "Останавливается"
-      : states[run.status] ?? run.status;
+      : (states[run.status] ?? run.status);
   byId("question").textContent = run.prompt;
   const value = run.error ?? run.output;
   let formatted = "—";
