@@ -68,6 +68,7 @@ function approvalsHarness(
     readonly policy?: ReturnType<typeof createPolicyEngine>;
     readonly clock?: () => Date;
     readonly store?: ReturnType<typeof createInMemoryRuntimeStore>;
+    readonly outputSchema?: z.ZodType<JsonValue>;
     readonly maxToolCalls?: number;
     readonly maxSteps?: number;
   },
@@ -81,6 +82,7 @@ function approvalsHarness(
     instructions: "Be deterministic.",
     model: { providerId: provider.id, model: "scripted" },
     tools: [options.tool] as never,
+    outputSchema: options.outputSchema,
   });
   const runtime = createRuntime({
     agents: [agent],
@@ -285,6 +287,58 @@ describe("interactive approvals", () => {
         .filter((step) => step.kind === "tool")
         .map((step) => step.status),
     ).toEqual(["failed", "completed"]);
+  });
+
+  it("normalizes the final message once after an approved write", async () => {
+    const executions = { count: 0 };
+    const tool = writeTool(executions);
+    const approvals = createApprovalLedger();
+    const normalize = vi.fn((amount: number) => amount * 100);
+    const { runtime, provider } = approvalsHarness(
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ id: "call-1", name: tool.name, input: { amount: 10 } }],
+        },
+        { kind: "message", content: { amount: 10 } },
+      ],
+      {
+        tool,
+        approvals,
+        outputSchema: z.object({ amount: z.number().overwrite(normalize) }),
+      },
+    );
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "agent-1"),
+    });
+    const parked = await runtime.runTurn({
+      sessionId: session.id,
+      input: "create an invoice",
+    });
+    expect(normalize).not.toHaveBeenCalled();
+    approvals.decide(parked.pendingApproval!.requestId, {
+      principalId: "principal-1",
+      approved: true,
+    });
+    const resumed = await runtime.resumeTurn({
+      sessionId: session.id,
+      expectedSessionVersion: parked.session.version,
+    });
+
+    const expected = { amount: 1000 };
+    expect(resumed.output).toEqual(expected);
+    expect(resumed.turn.output).toEqual(expected);
+    expect(normalize).toHaveBeenCalledTimes(1);
+    expect(executions.count).toBe(1);
+    expect(provider.remaining()).toBe(0);
+    const events = await readEvents(runtime, session.id);
+    expect(events.at(-1)).toMatchObject({
+      type: "session.completed",
+      data: { output: expected },
+    });
+    expect(
+      reduceRuntimeEvents(events).turns.get(parked.turn.id)?.output,
+    ).toEqual(expected);
   });
 
   it("rejects a new call at maxToolCalls=0 before requesting approval", async () => {

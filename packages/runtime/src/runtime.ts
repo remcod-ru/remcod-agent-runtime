@@ -980,10 +980,10 @@ class DefaultAgentRuntime implements AgentRuntime {
           correlationId,
           signal,
         );
+        // #generate validates and normalizes messages inside the retry boundary.
+        // Re-parsing here would apply non-idempotent schemas a second time.
         const output =
-          response.kind === "message"
-            ? await this.#validateStructuredOutput(agent, response.content)
-            : response.calls;
+          response.kind === "message" ? response.content : response.calls;
         await this.#append(sessionId, [
           this.#newEvent(
             "model.completed",

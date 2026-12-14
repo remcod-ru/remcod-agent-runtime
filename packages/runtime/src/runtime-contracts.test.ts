@@ -1005,6 +1005,34 @@ describe("bounded harness contracts", () => {
     expect(provider.requests.length).toBeLessThan(10);
   });
 
+  it("publishes the normalized message without parsing it as raw input again", async () => {
+    const provider = scriptedProvider([
+      { kind: "message", content: "ok", usage: USAGE },
+    ]);
+    const { runtime, store } = harness(provider, {
+      outputSchema: z
+        .string()
+        .length(2)
+        .overwrite((value) => value + "!"),
+    });
+    const session = await newSession(runtime);
+    const result = await runtime.runTurn({
+      sessionId: session.id,
+      input: "go",
+    });
+    expect(result.output).toBe("ok!");
+    expect(result.turn.output).toBe("ok!");
+    expect(provider.requests).toHaveLength(1);
+    const { events } = await store.readEvents({ sessionId: session.id });
+    expect(
+      events.find((event) => event.type === "step.completed")?.data.output,
+    ).toBe("ok!");
+    expect(events.at(-1)).toMatchObject({
+      type: "session.completed",
+      data: { output: "ok!" },
+    });
+  });
+
   it("fails invalid structured output and appends compaction without deleting source events", async () => {
     const compactor: ContextCompactor = {
       shouldCompact: () => true,
