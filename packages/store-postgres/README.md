@@ -1,8 +1,59 @@
-# PostgreSQL storage — Phase 2 / R2.2
+# PostgreSQL storage — Phase 2 / R2.2–R2.3
 
-Versioned schema and migration tooling, not yet a RuntimeStore implementation.
-The PostgreSQL driver, application CAS, event append, checkpoints and recovery
-are delivered by later R2 tasks. No runtime or core package imports a DB driver.
+Versioned schema, migration tooling and an initial RuntimeStore adapter over
+an explicitly injected PostgreSQL pool. The adapter does not depend on a
+specific driver. Checkpoints, lease execution, recovery and production
+deployment remain out of scope. R2.3 requires the real PostgreSQL conformance, contention and restart
+checks described below before acceptance.
+
+## RuntimeStore adapter (draft)
+
+Build the private workspace package with `pnpm build`. Import
+`createPostgresRuntimeStore` from `@remcod/store-postgres`. The async factory
+requires a trusted tenant/runtime scope, an externally owned pool and the
+exact migration manifest loaded from the release's SQL files (the existing
+`loadMigrations()` helper returns the required version/name/checksum fields).
+It reads and compares the database migration ledger before returning a store.
+Run the documented migration/check CLI first. Use a single database per pool,
+and coordinate migrations with stopped or quiesced runtime workers.
+
+The pool is a narrow driver seam: `connect()` returns a client with
+`query(statement, parameters)` and `release(discard)`. The query returns
+`{ rows }`; the adapter uses SQL casts to read counters and JSON as text.
+For a driver such as node-postgres, the composition root adapts the driver's
+query arguments and release method; no driver is installed or pinned by this
+PR. Configure connection and statement timeouts and verified TLS in the
+composition root. The pool owner closes the pool after all work stops.
+The release method must be non-throwing and discard a connection when asked.
+
+Every write runs in an explicit READ COMMITTED transaction. Session CAS and
+append lock the scoped session row; event writes and cursor changes commit
+together. Idempotency claims use a scoped unique key and read the winner in
+a subsequent statement; completion updates only in-flight records. A lost
+COMMIT response raises non-retryable POSTGRES_COMMIT_UNKNOWN; the caller must
+reconcile rather than repeat a potentially committed operation. The adapter
+does not claim exactly-once external effects or distributed recovery.
+
+Indexed identifiers are bounded to 256 UTF-16 code units per component in
+this adapter to stay within standard PostgreSQL btree entry limits; overlong
+values are rejected without truncation. Non-indexed fingerprints retain exact
+canonical tool input, including long values, without this key-length limit. Session and event records are
+validated using canonical protocol schemas. Event reads with an explicit
+limit use indexed exclusive cursor queries and one-row lookahead; omitting
+the limit preserves the existing unbounded RuntimeStore contract.
+
+Scripted driver-boundary tests check transaction sequencing, scoped
+parameters, cursor paging, failure sanitization and JSON null. In addition,
+build the workspace and run `pnpm db:test` to execute the shared RuntimeStore
+conformance suite on a disposable PostgreSQL 18 database, including scoped
+isolation, long fingerprints, malformed records, real rollback, bounded
+history, concurrent independent connections, a public agent/tool run, and
+reconnect from another Node process after database container replacement.
+The test-only psql/libpq adapter uses extended-query parameter binding and
+one connection per checkout. It is not a production pool or an application
+dependency. The command refuses non-test Compose project names; the existing
+integration runner creates the isolated environment and removes its volumes.
+An application driver/pool, independent review and R2.4–R2.7 remain separate.
 
 ## Bootstrap
 

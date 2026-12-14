@@ -1,0 +1,520 @@
+import {
+  JsonValueSchema,
+  RuntimeEventSchema,
+  SessionSchema,
+  type JsonValue,
+  type NewEvent,
+  type RuntimeEvent,
+  type Session,
+  type SessionId,
+} from "@remcod/protocol";
+import {
+  CursorConflictError,
+  IdempotencyStateError,
+  SessionAlreadyExistsError,
+  SessionNotFoundError,
+  VersionConflictError,
+  type EventPage,
+  type EventQuery,
+  type IdempotencyClaim,
+  type RuntimeStore,
+  type SessionUpdate,
+} from "@remcod/runtime";
+
+import {
+  PostgresStorageError,
+  query,
+  withClient,
+  type PostgresClient,
+  type PostgresPool,
+  type PostgresRow,
+} from "./client.js";
+
+export {
+  PostgresStorageError,
+  type PostgresClient,
+  type PostgresPool,
+  type PostgresRow,
+  type PostgresStorageErrorCode,
+} from "./client.js";
+
+export interface MigrationIdentity {
+  readonly version: number;
+  readonly name: string;
+  readonly checksum: string;
+}
+
+export interface PostgresRuntimeStoreOptions {
+  readonly pool: PostgresPool;
+  readonly tenantId: string;
+  readonly runtimeId: string;
+  /** Load from the exact release's trusted migration files, not from the DB. */
+  readonly migrations: readonly MigrationIdentity[];
+}
+
+// Keep composite bytea primary keys below the standard 8 KiB btree entry
+// limit. Never truncate identifiers or silently substitute a lossy encoding.
+const MAX_ID_CODE_UNITS = 256;
+
+function opaque(value: string, indexed = true): string {
+  if (
+    typeof value !== "string" ||
+    !/\S/.test(value) ||
+    (indexed && value.length > MAX_ID_CODE_UNITS)
+  ) {
+    throw new TypeError("Invalid PostgreSQL identifier length or content");
+  }
+  let hex = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const unit = value.charCodeAt(index);
+    hex += (unit & 255).toString(16).padStart(2, "0");
+    hex += (unit >> 8).toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function fromOpaque(value: unknown, indexed = true): string {
+  if (
+    typeof value !== "string" ||
+    value.length % 4 !== 0 ||
+    !/^[0-9a-f]+$/.test(value) ||
+    (indexed && value.length > MAX_ID_CODE_UNITS * 4)
+  ) {
+    throw new PostgresStorageError("POSTGRES_INVALID_RECORD");
+  }
+  let decoded = "";
+  for (let index = 0; index < value.length; index += 4) {
+    decoded += String.fromCharCode(
+      Number.parseInt(value.slice(index + 2, index + 4), 16) * 256 +
+        Number.parseInt(value.slice(index, index + 2), 16),
+    );
+  }
+  if (!/\S/.test(decoded)) {
+    throw new PostgresStorageError("POSTGRES_INVALID_RECORD");
+  }
+  return decoded;
+}
+
+function counter(name: string, value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(name + " must be a non-negative safe integer");
+  }
+  return value;
+}
+
+function readCounter(value: unknown): number {
+  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value)) {
+    throw new PostgresStorageError("POSTGRES_INVALID_RECORD");
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new PostgresStorageError("POSTGRES_INVALID_RECORD");
+  }
+  return parsed;
+}
+
+function invalidRecord(): never {
+  throw new PostgresStorageError("POSTGRES_INVALID_RECORD");
+}
+
+function readSession(row: PostgresRow): Session {
+  try {
+    return SessionSchema.parse({
+      id: fromOpaque(row.session_id),
+      agentId: fromOpaque(row.agent_id),
+      protocolVersion: row.protocol_version,
+      status: row.status,
+      version: readCounter(row.version),
+      lastEventCursor: readCounter(row.last_event_cursor),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    });
+  } catch {
+    return invalidRecord();
+  }
+}
+
+function readEvent(row: PostgresRow, sessionId: SessionId): RuntimeEvent {
+  try {
+    if (typeof row.record !== "string") return invalidRecord();
+    const event = RuntimeEventSchema.parse(JSON.parse(row.record));
+    if (
+      event.sessionId !== sessionId ||
+      event.id !== fromOpaque(row.event_id) ||
+      event.cursor !== readCounter(row.cursor)
+    ) {
+      return invalidRecord();
+    }
+    return event;
+  } catch {
+    return invalidRecord();
+  }
+}
+
+function materialize(
+  id: SessionId,
+  cursor: number,
+  events: readonly NewEvent[],
+): readonly RuntimeEvent[] {
+  return events.map((event, index) => {
+    const record = RuntimeEventSchema.parse({
+      ...event,
+      protocolVersion: "1",
+      sessionId: id,
+      cursor: counter("cursor", cursor + index + 1),
+    });
+    opaque(record.id);
+    return record;
+  });
+}
+
+const sessionKey =
+  "tenant_id = decode($1, 'hex') AND runtime_id = decode($2, 'hex')" +
+  " AND session_id = decode($3, 'hex')";
+const idempotencyKey =
+  "tenant_id = decode($1, 'hex') AND runtime_id = decode($2, 'hex')" +
+  " AND scope = decode($3, 'hex') AND key = decode($4, 'hex')";
+const sessionColumns =
+  "encode(session_id, 'hex') AS session_id, " +
+  "encode(agent_id, 'hex') AS agent_id, protocol_version, status, " +
+  "version::text AS version, last_event_cursor::text AS last_event_cursor, " +
+  "created_at, updated_at";
+
+class PostgresRuntimeStore implements RuntimeStore {
+  readonly #pool: PostgresPool;
+  readonly #scope: readonly [string, string];
+
+  constructor(pool: PostgresPool, scope: readonly [string, string]) {
+    this.#pool = pool;
+    this.#scope = scope;
+  }
+
+  #key(id: SessionId): readonly string[] {
+    return [...this.#scope, opaque(id)];
+  }
+
+  async #session(
+    client: PostgresClient,
+    id: SessionId,
+    key: readonly string[],
+    lock: boolean,
+  ): Promise<Session | null> {
+    const rows = await query(
+      client,
+      "SELECT " +
+        sessionColumns +
+        " FROM remcod_runtime.sessions WHERE " +
+        sessionKey +
+        (lock ? " FOR UPDATE" : ""),
+      key,
+    );
+    if (rows.length === 0) return null;
+    if (rows.length !== 1) return invalidRecord();
+    const session = readSession(rows[0]);
+    if (session.id !== id) return invalidRecord();
+    return session;
+  }
+
+  async #insertEvents(
+    client: PostgresClient,
+    key: readonly string[],
+    events: readonly RuntimeEvent[],
+  ): Promise<void> {
+    for (const event of events) {
+      await query(
+        client,
+        "INSERT INTO remcod_runtime.events " +
+          "(tenant_id, runtime_id, session_id, cursor, event_id, record) " +
+          "VALUES (decode($1, 'hex'), decode($2, 'hex'), decode($3, 'hex'), " +
+          "$4, decode($5, 'hex'), $6::json)",
+        [...key, event.cursor, opaque(event.id), JSON.stringify(event)],
+      );
+    }
+  }
+
+  async #updateSession(
+    client: PostgresClient,
+    key: readonly string[],
+    session: Session,
+  ): Promise<void> {
+    const rows = await query(
+      client,
+      "UPDATE remcod_runtime.sessions SET status = $4, version = $5, " +
+        "last_event_cursor = $6, updated_at = $7 WHERE " +
+        sessionKey +
+        " RETURNING 1",
+      [
+        ...key,
+        session.status,
+        session.version,
+        session.lastEventCursor,
+        session.updatedAt,
+      ],
+    );
+    if (rows.length !== 1) return invalidRecord();
+  }
+
+  async createSession(session: Session, event: NewEvent): Promise<Session> {
+    const initial = SessionSchema.parse(session);
+    const key = this.#key(initial.id);
+    const agent = opaque(initial.agentId);
+    if (initial.version !== 0 || initial.lastEventCursor !== 0) {
+      throw new TypeError(
+        "A new session must start at version and cursor zero",
+      );
+    }
+    const events = materialize(initial.id, 0, [event]);
+    const stored = SessionSchema.parse({ ...initial, lastEventCursor: 1 });
+    return withClient(this.#pool, true, async (client) => {
+      const rows = await query(
+        client,
+        "INSERT INTO remcod_runtime.sessions " +
+          "(tenant_id, runtime_id, session_id, agent_id, protocol_version, " +
+          "status, version, last_event_cursor, created_at, updated_at) VALUES " +
+          "(decode($1, 'hex'), decode($2, 'hex'), decode($3, 'hex'), " +
+          "decode($4, 'hex'), $5, $6, $7, $8, $9, $10) " +
+          "ON CONFLICT (tenant_id, runtime_id, session_id) DO NOTHING RETURNING 1",
+        [
+          ...key,
+          agent,
+          stored.protocolVersion,
+          stored.status,
+          stored.version,
+          stored.lastEventCursor,
+          stored.createdAt,
+          stored.updatedAt,
+        ],
+      );
+      if (rows.length === 0) throw new SessionAlreadyExistsError(initial.id);
+      if (rows.length !== 1) return invalidRecord();
+      await this.#insertEvents(client, key, events);
+      return stored;
+    });
+  }
+
+  async getSession(id: SessionId): Promise<Session | null> {
+    const key = this.#key(id);
+    return withClient(this.#pool, false, (client) =>
+      this.#session(client, id, key, false),
+    );
+  }
+
+  async compareAndSetSession(
+    id: SessionId,
+    expectedVersion: number,
+    update: SessionUpdate,
+    events: readonly NewEvent[],
+  ): Promise<Session> {
+    counter("expectedVersion", expectedVersion);
+    const key = this.#key(id);
+    const change = structuredClone(update);
+    const batch = structuredClone(events);
+    if (
+      Object.keys(change).some(
+        (field) => field !== "status" && field !== "updatedAt",
+      )
+    ) {
+      throw new TypeError("Session update contains unsupported fields");
+    }
+    return withClient(this.#pool, true, async (client) => {
+      const current = await this.#session(client, id, key, true);
+      if (!current) throw new SessionNotFoundError(id);
+      if (current.version !== expectedVersion) {
+        throw new VersionConflictError(expectedVersion, current.version);
+      }
+      const appended = materialize(id, current.lastEventCursor, batch);
+      const updated = SessionSchema.parse({
+        ...current,
+        status: change.status === undefined ? current.status : change.status,
+        updatedAt: change.updatedAt,
+        version: counter("version", current.version + 1),
+        lastEventCursor: counter(
+          "lastEventCursor",
+          current.lastEventCursor + appended.length,
+        ),
+      });
+      await this.#insertEvents(client, key, appended);
+      await this.#updateSession(client, key, updated);
+      return updated;
+    });
+  }
+
+  async appendEvents(
+    id: SessionId,
+    expectedCursor: number,
+    events: readonly NewEvent[],
+  ): Promise<readonly RuntimeEvent[]> {
+    counter("expectedCursor", expectedCursor);
+    const key = this.#key(id);
+    const appended = materialize(id, expectedCursor, events);
+    return withClient(this.#pool, true, async (client) => {
+      const current = await this.#session(client, id, key, true);
+      if (!current) throw new SessionNotFoundError(id);
+      if (current.lastEventCursor !== expectedCursor) {
+        throw new CursorConflictError(expectedCursor, current.lastEventCursor);
+      }
+      const updated = SessionSchema.parse({
+        ...current,
+        lastEventCursor: counter(
+          "lastEventCursor",
+          expectedCursor + appended.length,
+        ),
+      });
+      if (appended.length > 0) {
+        await this.#insertEvents(client, key, appended);
+        await this.#updateSession(client, key, updated);
+      }
+      return appended;
+    });
+  }
+
+  async readEvents(request: EventQuery): Promise<EventPage> {
+    const { sessionId, limit } = request;
+    const key = this.#key(sessionId);
+    const after = counter("afterCursor", request.afterCursor ?? 0);
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) {
+      throw new TypeError("limit must be a positive integer");
+    }
+    // A one-row lookahead avoids materializing the rest of the history.
+    const fetch =
+      limit === undefined || limit === Number.MAX_SAFE_INTEGER
+        ? Number.MAX_SAFE_INTEGER
+        : limit + 1;
+    return withClient(this.#pool, false, async (client) => {
+      const rows = await query(
+        client,
+        "SELECT cursor::text AS cursor, encode(event_id, 'hex') AS event_id, " +
+          "record::text AS record FROM remcod_runtime.events WHERE " +
+          sessionKey +
+          " AND cursor > $4 ORDER BY events.cursor LIMIT $5",
+        [...key, after, fetch],
+      );
+      const events = rows.map((row, index) => {
+        const event = readEvent(row, sessionId);
+        if (event.cursor !== after + index + 1) return invalidRecord();
+        return event;
+      });
+      if (limit !== undefined && events.length > limit) {
+        const selected = events.slice(0, limit);
+        return { events: selected, nextCursor: selected.at(-1)!.cursor };
+      }
+      return { events, nextCursor: null };
+    });
+  }
+
+  async claimIdempotency(
+    scope: string,
+    key: string,
+    fingerprint: string,
+  ): Promise<IdempotencyClaim> {
+    const parameters = [...this.#scope, opaque(scope), opaque(key)];
+    // Fingerprints contain canonical tool input, not a btree key.
+    const encodedFingerprint = opaque(fingerprint, false);
+    return withClient(this.#pool, true, async (client) => {
+      const inserted = await query(
+        client,
+        "INSERT INTO remcod_runtime.idempotency " +
+          "(tenant_id, runtime_id, scope, key, fingerprint, status, value) " +
+          "VALUES (decode($1, 'hex'), decode($2, 'hex'), decode($3, 'hex'), " +
+          "decode($4, 'hex'), decode($5, 'hex'), 'in_flight', NULL) " +
+          "ON CONFLICT (tenant_id, runtime_id, scope, key) DO NOTHING RETURNING 1",
+        [...parameters, encodedFingerprint],
+      );
+      if (inserted.length === 1) return { status: "claimed" };
+      if (inserted.length !== 0) return invalidRecord();
+      const rows = await query(
+        client,
+        "SELECT encode(fingerprint, 'hex') AS fingerprint, status, " +
+          "value::text AS value FROM remcod_runtime.idempotency WHERE " +
+          idempotencyKey +
+          " FOR UPDATE",
+        parameters,
+      );
+      if (rows.length !== 1) return invalidRecord();
+      const row = rows[0];
+      if (fromOpaque(row.fingerprint, false) !== fingerprint) {
+        return { status: "conflict" };
+      }
+      if (row.status === "in_flight" && row.value === null) {
+        return { status: "in_flight" };
+      }
+      if (row.status === "completed" && typeof row.value === "string") {
+        try {
+          return {
+            status: "completed",
+            value: JsonValueSchema.parse(JSON.parse(row.value)),
+          };
+        } catch {
+          return invalidRecord();
+        }
+      }
+      return invalidRecord();
+    });
+  }
+
+  async completeIdempotency(
+    scope: string,
+    key: string,
+    value: JsonValue,
+  ): Promise<void> {
+    const parameters = [...this.#scope, opaque(scope), opaque(key)];
+    const encoded = JSON.stringify(JsonValueSchema.parse(value));
+    await withClient(this.#pool, true, async (client) => {
+      const rows = await query(
+        client,
+        "UPDATE remcod_runtime.idempotency SET status = 'completed', " +
+          "value = $5::json WHERE " +
+          idempotencyKey +
+          " AND status = 'in_flight' RETURNING 1",
+        [...parameters, encoded],
+      );
+      if (rows.length === 0) {
+        throw new IdempotencyStateError("Idempotency key is not claimed");
+      }
+      if (rows.length !== 1) return invalidRecord();
+    });
+  }
+}
+
+/**
+ * The caller owns the pool and must keep it pointed at the verified database.
+ * This gate checks migration identity, not authentication or arbitrary drift.
+ */
+export async function createPostgresRuntimeStore(
+  options: PostgresRuntimeStoreOptions,
+): Promise<RuntimeStore> {
+  const { pool } = options;
+  const scope = [opaque(options.tenantId), opaque(options.runtimeId)] as const;
+  const expected = structuredClone(options.migrations);
+  const names = ["0001_runtime_records.sql", "0002_execution_metadata.sql"];
+  if (
+    expected.length !== names.length ||
+    expected.some(
+      (item, index) =>
+        item.version !== index + 1 ||
+        item.name !== names[index] ||
+        !/^[0-9a-f]{64}$/.test(item.checksum),
+    )
+  ) {
+    throw new PostgresStorageError("POSTGRES_SCHEMA_INCOMPATIBLE");
+  }
+  await withClient(pool, false, async (client) => {
+    const rows = await query(
+      client,
+      "SELECT version::text AS version, filename, checksum " +
+        "FROM remcod_runtime.schema_migrations ORDER BY version",
+    );
+    if (
+      rows.length !== expected.length ||
+      rows.some(
+        (row, index) =>
+          row.version !== String(expected[index].version) ||
+          row.filename !== expected[index].name ||
+          row.checksum !== expected[index].checksum,
+      )
+    ) {
+      throw new PostgresStorageError("POSTGRES_SCHEMA_INCOMPATIBLE");
+    }
+  });
+  return new PostgresRuntimeStore(pool, scope);
+}
