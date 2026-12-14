@@ -154,6 +154,184 @@ describe("read-only run inspector", () => {
     }
   });
 
+  it("counts usage once and rejects a second completion with a fresh ID and cursor", async () => {
+    const service = createPlayground();
+    try {
+      const { events } = await completed(service, "estimate");
+      const index = events.findIndex(
+        (event) => event.type === "model.completed",
+      );
+      const completion = events[index];
+      completion.data.usage = {
+        inputTokens: 40,
+        outputTokens: 10,
+        totalTokens: 50,
+      };
+      const prefix = events.slice(0, index + 1);
+      expect(summarizeTrace(prefix).integrity.valid).toBe(true);
+      const snapshot = summarizeTrace([
+        ...prefix,
+        { ...completion, id: "another-completion", cursor: prefix.length + 1 },
+      ]);
+      expect(snapshot.integrity).toEqual({
+        valid: false,
+        cursor: prefix.length,
+        error: "INVALID_MODEL_STEP",
+      });
+      expect(snapshot.counts.observedInputTokens).toBe(40);
+      expect(snapshot.counts.observedOutputTokens).toBe(10);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("keeps a legitimate retry but rejects missing requests and overlapping attempts", async () => {
+    const service = createPlayground();
+    try {
+      const { events } = await completed(service, "estimate");
+      const index = events.findIndex(
+        (event) => event.type === "model.requested",
+      );
+      const request = events[index];
+      const completion = events[index + 1];
+      const failed = {
+        ...request,
+        type: "model.failed",
+        id: "failed-attempt",
+        data: {
+          attempt: 1,
+          error: {
+            code: "PROVIDER_FAILED",
+            message: "private",
+            retryable: true,
+          },
+        },
+      };
+      const retry = {
+        ...request,
+        id: "retry",
+        data: { ...request.data, attempt: 2 },
+      };
+      const prefix = events.slice(0, index);
+      const inspect = (...tail) =>
+        summarizeTrace([
+          ...prefix,
+          ...tail.map((event, i) => ({ ...event, cursor: index + i + 1 })),
+        ]);
+      const retried = inspect(
+        request,
+        failed,
+        retry,
+        completion,
+        events[index + 2],
+      );
+      expect(retried.integrity.valid).toBe(true);
+      expect(retried.counts.modelCalls).toBe(2);
+      expect(retried.counts.errorEvents).toBe(1);
+      expect(retried.steps[0].status).toBe("completed");
+      expect(JSON.stringify(retried)).not.toContain("private");
+      for (const tail of [
+        [completion],
+        [retry],
+        [request, retry],
+        [request, failed, completion],
+        [request, events[index + 2]],
+      ]) {
+        expect(inspect(...tail).integrity.valid).toBe(false);
+      }
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("rejects foreign turns in step events and duplicate tool requests", async () => {
+    const service = createPlayground();
+    try {
+      const { events } = await completed(service, "projects");
+      for (const type of [
+        "model.completed",
+        "step.completed",
+        "tool.requested",
+        "tool.completed",
+      ]) {
+        const index = events.findIndex((event) => event.type === type);
+        const wrongTurn = { ...events[index], turnId: "foreign-turn" };
+        expect(
+          summarizeTrace([...events.slice(0, index), wrongTurn]).integrity,
+        ).toEqual({
+          valid: false,
+          cursor: index,
+          error: "INVALID_STEP_TURN",
+        });
+      }
+      const index = events.findIndex(
+        (event) => event.type === "tool.requested",
+      );
+      const duplicate = {
+        ...events[index],
+        id: "another-request",
+        cursor: index + 2,
+      };
+      const snapshot = summarizeTrace([
+        ...events.slice(0, index + 1),
+        duplicate,
+      ]);
+      expect(snapshot.integrity.error).toBe("INVALID_TOOL_STEP");
+      expect(snapshot.counts.toolCalls).toBe(1);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("binds tools to their request without requiring a start for cached results", async () => {
+    const service = createPlayground();
+    try {
+      const { events } = await completed(service, "estimate");
+      const start = events.findIndex((event) => event.type === "tool.started");
+      const cached = events
+        .filter((_, i) => i !== start)
+        .map((event, i) => ({
+          ...event,
+          cursor: i + 1,
+        }));
+      const snapshot = summarizeTrace(cached);
+      expect(snapshot.integrity.valid).toBe(true);
+      expect(snapshot.counts.toolCalls).toBe(1);
+      expect(JSON.stringify(snapshot)).not.toContain(events[start].turnId);
+      expect(JSON.stringify(snapshot)).not.toContain(
+        events[start].data.toolCallId,
+      );
+
+      const result = cached[start];
+      const wrongCall = {
+        ...result,
+        data: { ...result.data, toolCallId: "foreign-call" },
+      };
+      expect(
+        summarizeTrace([...cached.slice(0, start), wrongCall]).integrity.error,
+      ).toBe("INVALID_TOOL_STEP");
+      const failed = {
+        ...result,
+        type: "tool.failed",
+        data: {
+          toolCallId: result.data.toolCallId,
+          error: {
+            code: "TOOL_FAILED",
+            message: "private",
+            retryable: false,
+          },
+        },
+      };
+      const prefix = [...cached.slice(0, start), failed];
+      expect(summarizeTrace(prefix).integrity.valid).toBe(true);
+      expect(
+        summarizeTrace([...prefix, cached[start + 1]]).integrity.valid,
+      ).toBe(false);
+    } finally {
+      await service.close();
+    }
+  });
+
   it("filters metadata by category and name, not tool arguments", () => {
     const tool = {
       type: "tool.requested",
