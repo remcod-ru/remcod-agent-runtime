@@ -386,7 +386,7 @@ class PostgresRuntimeStore implements RuntimeStore {
         "SELECT cursor::text AS cursor, encode(event_id, 'hex') AS event_id, " +
           "record::text AS record FROM remcod_runtime.events WHERE " +
           sessionKey +
-          " AND cursor > $4 ORDER BY cursor LIMIT $5",
+          " AND cursor > $4 ORDER BY events.cursor LIMIT $5",
         [...key, after, fetch],
       );
       const events = rows.map((row, index) => {

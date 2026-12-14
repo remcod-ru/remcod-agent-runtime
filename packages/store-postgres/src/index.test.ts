@@ -192,7 +192,9 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
     });
     expect(page.events.map(({ cursor }) => cursor)).toEqual([2, 3]);
     expect(page.nextCursor).toBe(3);
-    expect(fake.calls[1].statement).toContain("ORDER BY cursor LIMIT $5");
+    expect(fake.calls[1].statement).toContain(
+      "ORDER BY events.cursor LIMIT $5",
+    );
     expect(fake.calls[1].parameters).toEqual(["7400", "7200", "7300", 1, 3]);
   });
 
