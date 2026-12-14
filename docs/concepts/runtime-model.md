@@ -61,8 +61,12 @@ that a retry is safe.
 
 Compaction appends a summary event and retains the source events. The default
 compactor deterministically keeps the newest half of messages and prepends a
-summary. A configured agent output schema validates the terminal model message;
-invalid output fails with `STRUCTURED_OUTPUT_INVALID`.
+summary. A configured agent output schema validates and normalizes each model
+message once, inside the provider retry boundary. Both `runTurn` and
+`resumeTurn` publish the same normalized value in the returned turn,
+`step.completed` and `session.completed`, without applying the schema again.
+Invalid output fails with `STRUCTURED_OUTPUT_INVALID` unless the retry policy
+explicitly permits another attempt.
 
 Tool input schemas may normalize input before the author implementation runs.
 Tool output is normalized once on first execution. Cached output is checked
