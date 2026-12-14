@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>REMCOD Agent Playground</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="top">
+    <div><span class="brand">REMCOD</span><span class="sub">Agent Playground</span></div>
+    <span class="pill">LOCAL SANDBOX</span>
+  </header>
+  <main class="shell">
+    <aside class="panel controls">
+      <h1>Новая задача</h1>
+      <p class="muted">Проверка настоящего runtime на вымышленных проектах.</p>
+      <form id="form">
+        <label for="mode">Режим</label>
+        <select id="mode">
+          <option value="demo">Демо · без API-ключа</option>
+          <option value="openai" disabled>OpenAI · реальная модель</option>
+        </select>
+        <p id="config" class="muted"></p>
+        <div id="demo-fields">
+          <label for="scenario">Сценарий</label>
+          <select id="scenario"></select>
+          <p id="demo-prompt" class="sample"></p>
+        </div>
+        <div id="live-fields" hidden>
+          <label for="prompt">Задание</label>
+          <textarea id="prompt" rows="5" maxlength="4000" placeholder="Например, сравни проекты и подготовь черновик задачи"></textarea>
+        </div>
+        <div class="actions">
+          <button type="submit" id="start" class="primary" disabled>Запустить</button>
+          <button type="button" id="cancel" disabled>Остановить</button>
+        </div>
+      </form>
+      <p id="error" role="alert"></p>
+      <h2>Инструменты</h2>
+      <div id="tools" class="tool-list"></div>
+      <h2>История запусков</h2>
+      <div id="history" class="history"></div>
+    </aside>
+    <section class="workspace">
+      <section class="panel result">
+        <div class="section-head"><h2>Результат</h2><span id="status" role="status" class="pill">Готов</span></div>
+        <p id="question" class="muted">Выберите сценарий и запустите агента.</p>
+        <pre id="output">—</pre>
+        <div class="metrics">
+          <div><span>Входные токены</span><strong id="input-tokens">—</strong></div>
+          <div><span>Выходные токены</span><strong id="output-tokens">—</strong></div>
+          <div><span>События</span><strong id="event-count">0</strong></div>
+        </div>
+      </section>
+      <section class="panel trace">
+        <div class="section-head"><h2>Журнал исполнения</h2><button id="export" disabled>Экспорт JSON</button></div>
+        <p class="muted">Реальные события протокола: модель, вызовы инструментов, состояние, результаты.</p>
+        <ol id="events"></ol>
+      </section>
+    </section>
+  </main>
+  <footer>Read / draft only · данные и история остаются в памяти локального процесса.</footer>
+</body>
+</html>

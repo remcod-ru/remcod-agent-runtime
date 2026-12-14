@@ -63,6 +63,19 @@ pnpm legal:licenses
 публичные экспорты. Для текущей фазы не нужны API-ключи, сеть, база данных или
 Docker. Подробности — в [руководстве для разработчика](docs/guides/contributor-quickstart.md).
 
+## Agent Playground
+
+Локальный тестовый интерфейс над реальным runtime, без production-данных:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm playground
+```
+
+Открыть http://127.0.0.1:8787. Демо работает без API-ключа; реальный
+OpenAI Responses API включается через локальное окружение. Подробнее:
+[Agent Playground](apps/dev-console/README.md).
+
 ## Зачем отдельный runtime
 
 - **Независимость от провайдера.** Модели выбираются через единый контракт без
