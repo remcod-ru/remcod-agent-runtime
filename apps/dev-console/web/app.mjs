@@ -12,17 +12,19 @@ let timer;
 let starting = false;
 
 function errorMessage(error) {
-  byId("error").textContent = error instanceof Error ? error.message : String(error);
+  byId("error").textContent =
+    error instanceof Error ? error.message : String(error);
 }
 
 async function request(path, body) {
-  const options = body === undefined
-    ? {}
-    : {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      };
+  const options =
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        };
   const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error ?? "HTTP_" + response.status);
@@ -139,9 +141,10 @@ byId("form").addEventListener("submit", async (event) => {
   start.disabled = true;
   byId("error").textContent = "";
   try {
-    const body = mode.value === "demo"
-      ? { mode: "demo", scenario: scenario.value }
-      : { mode: "openai", prompt: byId("prompt").value };
+    const body =
+      mode.value === "demo"
+        ? { mode: "demo", scenario: scenario.value }
+        : { mode: "openai", prompt: byId("prompt").value };
     const run = await request("/api/runs", body);
     selectRun(run.id);
   } catch (error) {
@@ -181,7 +184,7 @@ try {
   mode.options[1].disabled = !config.liveEnabled;
   byId("config").textContent = config.liveEnabled
     ? "Модель: " + config.model + ". Запросы к API тарифицируются отдельно."
-    : "Для реальной модели настройте окружение сервера. Демо доступно сразу.";
+    : "Настройте окружение сервера для OpenAI. Демо доступно сразу.";
   for (const item of config.scenarios) {
     const option = document.createElement("option");
     option.value = item.id;

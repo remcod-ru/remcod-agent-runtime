@@ -124,7 +124,12 @@ export function createPlayground({
         storage: "in-memory",
         limits,
         scenarios: scenarioInfo(),
-        tools: ["list_projects", "get_project", "calculate_estimate", "draft_task"],
+        tools: [
+          "list_projects",
+          "get_project",
+          "calculate_estimate",
+          "draft_task",
+        ],
       };
     },
     list() {

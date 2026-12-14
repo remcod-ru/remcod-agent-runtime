@@ -80,7 +80,8 @@ export function createPlaygroundServer(service) {
       const method = request.method;
       if (method === "GET" && assets.has(pathname)) {
         const [file, type] = assets.get(pathname);
-        const content = await readFile(new URL("../web/" + file, import.meta.url));
+        const asset = new URL("../web/" + file, import.meta.url);
+        const content = await readFile(asset);
         return send(response, 200, content, type);
       }
       if (method === "GET" && pathname === "/api/config") {
@@ -102,7 +103,12 @@ export function createPlaygroundServer(service) {
         }
         if (method === "POST" && cancel) {
           const body = await readJson(request);
-          if (!body || typeof body !== "object" || Object.keys(body).length) {
+          if (
+            !body ||
+            typeof body !== "object" ||
+            Array.isArray(body) ||
+            Object.keys(body).length
+          ) {
             throw new PlaygroundError(400, "INVALID_REQUEST");
           }
           return send(response, 200, service.cancel(id));

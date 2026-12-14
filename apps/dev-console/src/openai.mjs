@@ -103,7 +103,7 @@ export function createOpenAIProvider({ apiKey, fetchImpl = globalThis.fetch }) {
         input.push(...batch.items);
         pending = calls.map((call) => call.id);
       } else if (message.role === "tool") {
-        if (pending.shift() !== message.toolCallId) {
+        if (!pending.length || pending.shift() !== message.toolCallId) {
           throw fail("OPENAI_INVALID_TOOL_RESULT");
         }
         input.push({
