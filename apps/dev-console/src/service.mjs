@@ -14,6 +14,12 @@ import {
   demoPrompt,
   scenarioInfo,
 } from "./demo.mjs";
+import {
+  MAX_FIXTURE_EVENTS,
+  ReplayFixtureError,
+  encodeEveFixture,
+  projectEveFixture,
+} from "./eve-replay.mjs";
 import { createOpenAIProvider } from "./openai.mjs";
 
 const inputSchema = z.discriminatedUnion("mode", [
@@ -209,6 +215,49 @@ export function createPlayground({
         limit: 100,
       });
       return { run: current, ...page };
+    },
+    async eveReplay(id, startIndex = 0) {
+      const run = find(id);
+      // Only fixed synthetic demos can leave the native trace boundary.
+      if (run.mode !== "demo" || run.status !== "completed") {
+        throw new PlaygroundError(409, "REPLAY_DEMO_COMPLETED_ONLY");
+      }
+      const session = await run.store.getSession(run.id);
+      if (!session || session.lastEventCursor > MAX_FIXTURE_EVENTS) {
+        throw new PlaygroundError(409, "REPLAY_INVALID_HISTORY");
+      }
+      const events = [];
+      let afterCursor = 0;
+      while (afterCursor < session.lastEventCursor) {
+        const page = await run.store.readEvents({
+          sessionId: run.id,
+          afterCursor,
+          limit: 100,
+        });
+        if (!page.events.length) {
+          throw new PlaygroundError(409, "REPLAY_INVALID_HISTORY");
+        }
+        events.push(...page.events);
+        if (events.length > MAX_FIXTURE_EVENTS) {
+          throw new PlaygroundError(409, "REPLAY_INVALID_HISTORY");
+        }
+        const next = page.events.at(-1).cursor;
+        if (next <= afterCursor) {
+          throw new PlaygroundError(409, "REPLAY_INVALID_HISTORY");
+        }
+        afterCursor = next;
+      }
+      try {
+        const records = projectEveFixture(session, events);
+        return {
+          body: encodeEveFixture(records, startIndex),
+          tailIndex: records.length,
+        };
+      } catch (error) {
+        if (!(error instanceof ReplayFixtureError)) throw error;
+        const status = error.code === "REPLAY_INVALID_INDEX" ? 400 : 409;
+        throw new PlaygroundError(status, error.code);
+      }
     },
     cancel(id) {
       const run = find(id);
