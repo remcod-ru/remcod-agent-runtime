@@ -1,3 +1,4 @@
+import { get } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 
@@ -339,10 +340,19 @@ describe("local agent playground", () => {
         { Origin: "https://foreign.example" },
       );
       expect(foreign.status).toBe(403);
-      const rebinding = await fetch(base + "/api/config", {
-        headers: { Host: "foreign.example" },
+      // Fetch may replace Host. Exercise the exact wire header with node:http.
+      const rebinding = await new Promise((resolve, reject) => {
+        const request = get(
+          base + "/api/config",
+          { headers: { Host: "foreign.example" } },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode);
+          },
+        );
+        request.on("error", reject);
       });
-      expect(rebinding.status).toBe(403);
+      expect(rebinding).toBe(403);
       const invalid = await fetch(base + "/api/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
