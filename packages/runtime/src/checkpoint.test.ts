@@ -109,8 +109,12 @@ describe("inspection checkpoint v1", () => {
 
   it("binds compatibility to all four trusted revisions", async () => {
     const { checkpoint, query } = await fixture();
-    expect(() => assertCheckpointCompatibility(checkpoint, query)).not.toThrow();
-    for (const name of Object.keys(draft.revisions) as (keyof typeof draft.revisions)[]) {
+    const check = () => assertCheckpointCompatibility(checkpoint, query);
+    expect(check).not.toThrow();
+    const names = Object.keys(draft.revisions) as Array<
+      keyof typeof draft.revisions
+    >;
+    for (const name of names) {
       const revisions = { ...draft.revisions, [name]: "c".repeat(64) };
       expect(() =>
         assertCheckpointCompatibility(checkpoint, { ...query, revisions }),
@@ -118,7 +122,7 @@ describe("inspection checkpoint v1", () => {
     }
   });
 
-  it("reads a fixed committed tail in bounded pages without executing work", async () => {
+  it("reads a fixed committed tail without executing work", async () => {
     const { store, checkpoint, query } = await fixture();
     await store.appendEvents(session.id, 1, [event("two"), event("three")]);
     const pages = [];
@@ -139,7 +143,9 @@ describe("inspection checkpoint v1", () => {
       session: { ...checkpoint.session, lastEventCursor: 2 },
     };
     const readAhead = readCheckpointTail(store, ahead, query);
-    await expect(readAhead.next()).rejects.toThrow("CHECKPOINT_INVALID_BOUNDARY");
+    await expect(readAhead.next()).rejects.toThrow(
+      "CHECKPOINT_INVALID_BOUNDARY",
+    );
     await store.appendEvents(session.id, 1, [event("two")]);
     const broken = {
       getSession: store.getSession.bind(store),
@@ -148,6 +154,8 @@ describe("inspection checkpoint v1", () => {
       },
     };
     const readBroken = readCheckpointTail(broken, checkpoint, query);
-    await expect(readBroken.next()).rejects.toThrow("CHECKPOINT_INVALID_HISTORY");
+    await expect(readBroken.next()).rejects.toThrow(
+      "CHECKPOINT_INVALID_HISTORY",
+    );
   });
 });

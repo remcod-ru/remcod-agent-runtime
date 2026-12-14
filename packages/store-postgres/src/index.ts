@@ -315,7 +315,12 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
     update: SessionUpdate,
     events: readonly NewEvent[],
   ): Promise<Session> {
-    const result = await this.#commitSession(id, expectedVersion, update, events);
+    const result = await this.#commitSession(
+      id,
+      expectedVersion,
+      update,
+      events,
+    );
     return result.session;
   }
 
@@ -462,18 +467,24 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
           checkpoint.session.agentId !== fromOpaque(row.live_agent_id) ||
           checkpoint.session.createdAt !== row.live_created_at ||
           checkpoint.session.version !== readCounter(row.checkpoint_version) ||
-          checkpoint.session.lastEventCursor !== readCounter(row.checkpoint_cursor) ||
+          checkpoint.session.lastEventCursor !==
+            readCounter(row.checkpoint_cursor) ||
           checkpoint.session.version > readCounter(row.live_version) ||
           checkpoint.session.lastEventCursor > readCounter(row.live_cursor) ||
-          checkpoint.revisions.agentRevision !== fromOpaque(row.agent_revision) ||
-          checkpoint.revisions.configRevision !== fromOpaque(row.config_revision)
+          checkpoint.revisions.agentRevision !==
+            fromOpaque(row.agent_revision) ||
+          checkpoint.revisions.configRevision !==
+            fromOpaque(row.config_revision)
         ) {
           return invalidRecord();
         }
       } catch {
         return invalidRecord();
       }
-      assertCheckpointCompatibility(checkpoint, { sessionId, revisions: expected });
+      assertCheckpointCompatibility(checkpoint, {
+        sessionId,
+        revisions: expected,
+      });
       return checkpoint;
     });
   }

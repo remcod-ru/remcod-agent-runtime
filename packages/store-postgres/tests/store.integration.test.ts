@@ -101,7 +101,7 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       },
     );
 
-    it("publishes a checkpoint and CAS events in the same commit", async () => {
+    it("atomically publishes checkpoint and CAS events", async () => {
       const tenant = testScope();
       const store = await openTestStore(tenant);
       const { session, created } = fixture();
@@ -128,15 +128,17 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       expect(await reopened.readLatestCheckpoint(query)).toEqual(checkpoint);
       const foreign = await openTestStore(testScope());
       expect(await foreign.readLatestCheckpoint(query)).toBeNull();
-      await store.appendEvents(session.id, 2, [event("tail-a"), event("tail-b")]);
+      const events = [event("tail-a"), event("tail-b")];
+      await store.appendEvents(session.id, 2, events);
       const tail = [];
-      for await (const item of readCheckpointTail(reopened, checkpoint, query, 1)) {
+      const stream = readCheckpointTail(reopened, checkpoint, query, 1);
+      for await (const item of stream) {
         tail.push(item.cursor);
       }
       expect(tail).toEqual([3, 4]);
     });
 
-    it("rejects stale checkpoint cursor even if CAS version still matches", async () => {
+    it("rejects a stale cursor with matching CAS version", async () => {
       const store = await openTestStore();
       const { session, created } = fixture();
       await store.createSession(session, created);
@@ -159,7 +161,7 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       expect(await store.readLatestCheckpoint(query)).toBeNull();
     });
 
-    it("rolls back CAS and events when checkpoint insertion fails", async () => {
+    it("rolls back CAS and events on checkpoint insertion error", async () => {
       const store = await openTestStore();
       const { session, created } = fixture();
       const before = await store.createSession(session, created);
@@ -176,7 +178,10 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
           events: [event("rolled-back")],
           checkpoint: {
             ...inspectionDraft,
-            revisions: { ...inspectionDraft.revisions, agentRevision: "reject" },
+            revisions: {
+              ...inspectionDraft.revisions,
+              agentRevision: "reject",
+            },
           },
         });
         await expect(write).rejects.toMatchObject({
@@ -197,7 +202,7 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       }
     });
 
-    it("rejects incompatible revisions and malformed persisted checkpoints", async () => {
+    it("rejects incompatible and malformed checkpoints", async () => {
       const tenant = testScope();
       const store = await openTestStore(tenant);
       const { session, created } = fixture();

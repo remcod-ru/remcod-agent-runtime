@@ -169,7 +169,7 @@ export async function* readCheckpointTail(
   input: RuntimeCheckpoint,
   query: CheckpointQuery,
   pageSize = 100,
-): AsyncIterable<RuntimeEvent> {
+): AsyncGenerator<RuntimeEvent> {
   const checkpoint = RuntimeCheckpointSchema.parse(input);
   assertCheckpointCompatibility(checkpoint, query);
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1000) {
