@@ -27,6 +27,7 @@ function label(value) {
 }
 
 export function traceEventLabel(event) {
+  if (!event || typeof event.type !== "string") return "invalid-event";
   const data = event.data ?? {};
   let detail = "";
   if (event.type === "step.started") detail = label(data.step?.kind);
@@ -37,7 +38,7 @@ export function traceEventLabel(event) {
 }
 
 export function traceEventMatches(event, filter, search = "") {
-  const type = event.type;
+  const type = typeof event?.type === "string" ? event.type : "invalid-event";
   const matches =
     filter === "all" ||
     (filter === "errors" && failureTypes.has(type)) ||

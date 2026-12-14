@@ -146,8 +146,11 @@ function setRawPayloads(enabled) {
   for (const [index, event] of events.entries()) {
     const item = items[index];
     const previous = item.querySelector("details");
-    if (previous) previous.remove();
-    if (!enabled) continue;
+    if (!enabled) {
+      if (previous) previous.remove();
+      continue;
+    }
+    if (previous) continue;
     const details = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "Исходные данные";
