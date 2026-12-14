@@ -433,7 +433,10 @@ class PostgresRuntimeStore implements FencedRuntimeStore {
     });
   }
 
-  async renewLease(input: ExecutionLease, ttlMs: number): Promise<ExecutionLease> {
+  async renewLease(
+    input: ExecutionLease,
+    ttlMs: number,
+  ): Promise<ExecutionLease> {
     const lease = this.#checkedLease(input);
     const ttl = LeaseTtlSchema.parse(ttlMs);
     const key = this.#key(lease.sessionId);

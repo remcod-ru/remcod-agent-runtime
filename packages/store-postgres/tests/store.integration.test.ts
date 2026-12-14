@@ -117,16 +117,21 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       const winner = results.find((lease) => lease !== null)!;
       expect(results.filter(Boolean)).toHaveLength(1);
       expect(winner.fencingToken).toBe(1);
-      expect(await first.acquireLease({
-        ...request,
-        ownerId: winner.ownerId,
-      })).toBeNull();
+      expect(
+        await first.acquireLease({
+          ...request,
+          ownerId: winner.ownerId,
+        }),
+      ).toBeNull();
       const renewed = await second.renewLease(winner, 120000);
       expect(renewed.fencingToken).toBe(1);
       expect(renewed.expiresAtMs).toBeGreaterThanOrEqual(winner.expiresAtMs);
       expect(await first.expireLease(winner)).toBe(false);
       await first.releaseLease(renewed);
-      const next = await second.acquireLease({ ...request, ownerId: "worker-c" });
+      const next = await second.acquireLease({
+        ...request,
+        ownerId: "worker-c",
+      });
       expect(next?.fencingToken).toBe(2);
       await expect(first.releaseLease(winner)).rejects.toMatchObject({
         code: "LEASE_LOST",
@@ -152,12 +157,15 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         events: [event("start")],
         checkpoint: inspectionDraft,
       };
-      await expect(store.compareAndSetSession(session.id, 0, update, []))
-        .rejects.toMatchObject({ code: "LEASE_REQUIRED" });
-      await expect(store.appendEvents(session.id, 1, []))
-        .rejects.toMatchObject({ code: "LEASE_REQUIRED" });
-      await expect(store.compareAndSetSessionWithCheckpoint(write))
-        .rejects.toMatchObject({ code: "LEASE_REQUIRED" });
+      await expect(
+        store.compareAndSetSession(session.id, 0, update, []),
+      ).rejects.toMatchObject({ code: "LEASE_REQUIRED" });
+      await expect(store.appendEvents(session.id, 1, [])).rejects.toMatchObject(
+        { code: "LEASE_REQUIRED" },
+      );
+      await expect(
+        store.compareAndSetSessionWithCheckpoint(write),
+      ).rejects.toMatchObject({ code: "LEASE_REQUIRED" });
 
       const checkpoint = await store.compareAndSetLeasedSessionWithCheckpoint(
         lease,
@@ -169,10 +177,12 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         status: "running",
       });
       await store.releaseLease(lease);
-      await expect(store.appendEvents(session.id, 2, []))
-        .rejects.toMatchObject({ code: "LEASE_REQUIRED" });
-      await expect(store.appendLeasedEvents(lease, 2, []))
-        .rejects.toMatchObject({ code: "LEASE_LOST" });
+      await expect(store.appendEvents(session.id, 2, [])).rejects.toMatchObject(
+        { code: "LEASE_REQUIRED" },
+      );
+      await expect(
+        store.appendLeasedEvents(lease, 2, []),
+      ).rejects.toMatchObject({ code: "LEASE_LOST" });
       expect(await store.getSession(session.id)).toEqual(checkpoint.session);
     });
 
@@ -203,8 +213,9 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       const lease = (await store.acquireLease(request))!;
       const foreign = (await other.acquireLease(request))!;
       expect(foreign.fencingToken).toBe(lease.fencingToken);
-      await expect(other.appendLeasedEvents(lease, 1, []))
-        .rejects.toMatchObject({ code: "LEASE_SCOPE_MISMATCH" });
+      await expect(
+        other.appendLeasedEvents(lease, 1, []),
+      ).rejects.toMatchObject({ code: "LEASE_SCOPE_MISMATCH" });
       await testSql(
         "UPDATE remcod_runtime.leases SET expires_at = clock_timestamp() - interval '1 second' " +
           "WHERE tenant_id = decode($1, 'hex') AND runtime_id = decode($2, 'hex') " +
@@ -213,20 +224,22 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       );
       // A caller-supplied future timestamp is never proof of live ownership.
       const forgedExpiry = { ...lease, expiresAtMs: Number.MAX_SAFE_INTEGER };
-      await expect(store.appendLeasedEvents(forgedExpiry, 1, []))
-        .rejects.toMatchObject({ code: "LEASE_LOST" });
+      await expect(
+        store.appendLeasedEvents(forgedExpiry, 1, []),
+      ).rejects.toMatchObject({ code: "LEASE_LOST" });
       await expect(store.renewLease(lease, 60000)).rejects.toMatchObject({
         code: "LEASE_LOST",
       });
       expect(await store.expireLease(lease)).toBe(true);
       const next = (await store.acquireLease(request))!;
       expect(next.fencingToken).toBe(2);
-      await expect(store.appendLeasedEvents(lease, 1, []))
-        .rejects.toMatchObject({ code: "LEASE_LOST" });
+      await expect(
+        store.appendLeasedEvents(lease, 1, []),
+      ).rejects.toMatchObject({ code: "LEASE_LOST" });
       const update = { status: "running" as const, updatedAt: NOW };
-      const running = await store.compareAndSetLeasedSession(
-        next, 0, update, [event("takeover")],
-      );
+      const running = await store.compareAndSetLeasedSession(next, 0, update, [
+        event("takeover"),
+      ]);
       expect(running).toMatchObject({ lastEventCursor: 2, version: 1 });
       expect((await other.getSession(session.id))?.lastEventCursor).toBe(1);
     });
@@ -249,7 +262,10 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
           return {
             async query(statement, parameters) {
               const result = await client.query(statement, parameters);
-              if (!injected && statement.startsWith("UPDATE remcod_runtime.sessions SET")) {
+              if (
+                !injected &&
+                statement.startsWith("UPDATE remcod_runtime.sessions SET")
+              ) {
                 injected = true;
                 await client.query(
                   "UPDATE remcod_runtime.leases SET expires_at = clock_timestamp() - interval '1 second' " +
@@ -267,8 +283,9 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         },
       };
       const store = await openTestStore(tenant, "runtime", wrapped);
-      await expect(store.appendLeasedEvents(lease, 1, [event("rolled-back")]))
-        .rejects.toMatchObject({ code: "LEASE_LOST" });
+      await expect(
+        store.appendLeasedEvents(lease, 1, [event("rolled-back")]),
+      ).rejects.toMatchObject({ code: "LEASE_LOST" });
       expect(injected).toBe(true);
       expect(await normal.getSession(session.id)).toEqual(before);
       const history = await normal.readEvents({ sessionId: session.id });
@@ -283,14 +300,27 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       const other = await openTestStore(tenant);
       const { session, created } = fixture();
       await store.createSession(session, created);
-      const request = { sessionId: session.id, ownerId: "owner-a", ttlMs: 60000 };
+      const request = {
+        sessionId: session.id,
+        ownerId: "owner-a",
+        ttlMs: 60000,
+      };
       const lease = (await store.acquireLease(request))!;
-      const effect = { key: "effect", capability: "calculate", input: { a: 1, b: 2 } };
-      await expect(store.claimFencedEffect(lease, effect)).rejects.toMatchObject({
+      const effect = {
+        key: "effect",
+        capability: "calculate",
+        input: { a: 1, b: 2 },
+      };
+      await expect(
+        store.claimFencedEffect(lease, effect),
+      ).rejects.toMatchObject({
         code: "LEASE_SESSION_NOT_RUNNING",
       });
       await store.compareAndSetLeasedSession(
-        lease, 0, { status: "running", updatedAt: NOW }, [event("start")],
+        lease,
+        0,
+        { status: "running", updatedAt: NOW },
+        [event("start")],
       );
       const claims = await Promise.all([
         store.claimFencedEffect(lease, effect),
@@ -302,39 +332,64 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       expect(await store.claimFencedEffect(lease, different)).toEqual({
         status: "conflict",
       });
-      await expect(store.completeFencedEffect(lease, different, null))
-        .rejects.toMatchObject({ code: "FENCED_EFFECT_NOT_CLAIMED" });
+      await expect(
+        store.completeFencedEffect(lease, different, null),
+      ).rejects.toMatchObject({ code: "FENCED_EFFECT_NOT_CLAIMED" });
       await store.completeFencedEffect(lease, effect, null);
       await store.releaseLease(lease);
-      const next = (await other.acquireLease({ ...request, ownerId: "owner-b" }))!;
+      const next = (await other.acquireLease({
+        ...request,
+        ownerId: "owner-b",
+      }))!;
       expect(await other.claimFencedEffect(next, effect)).toEqual({
-        status: "completed", value: null,
+        status: "completed",
+        value: null,
       });
-      await expect(store.completeFencedEffect(lease, effect, 42))
-        .rejects.toMatchObject({ code: "LEASE_LOST" });
-      await expect(other.completeFencedEffect(next, effect, 42))
-        .rejects.toMatchObject({ code: "FENCED_EFFECT_NOT_CLAIMED" });
+      await expect(
+        store.completeFencedEffect(lease, effect, 42),
+      ).rejects.toMatchObject({ code: "LEASE_LOST" });
+      await expect(
+        other.completeFencedEffect(next, effect, 42),
+      ).rejects.toMatchObject({ code: "FENCED_EFFECT_NOT_CLAIMED" });
     });
 
     it("marks previous-epoch in-flight effects for resolution, never replay", async () => {
       const store = await openTestStore();
       const { session, created } = fixture();
       await store.createSession(session, created);
-      const request = { sessionId: session.id, ownerId: "owner-a", ttlMs: 60000 };
+      const request = {
+        sessionId: session.id,
+        ownerId: "owner-a",
+        ttlMs: 60000,
+      };
       const first = (await store.acquireLease(request))!;
       await store.compareAndSetLeasedSession(
-        first, 0, { status: "running", updatedAt: NOW }, [event("start")],
+        first,
+        0,
+        { status: "running", updatedAt: NOW },
+        [event("start")],
       );
-      const effect = { key: "effect", capability: "write", input: { value: "draft" } };
-      expect(await store.claimFencedEffect(first, effect)).toEqual({ status: "claimed" });
+      const effect = {
+        key: "effect",
+        capability: "write",
+        input: { value: "draft" },
+      };
+      expect(await store.claimFencedEffect(first, effect)).toEqual({
+        status: "claimed",
+      });
       await store.releaseLease(first);
-      const second = (await store.acquireLease({ ...request, ownerId: "owner-b" }))!;
-      expect(await store.claimFencedEffect(second, { ...effect, input: null }))
-        .toEqual({ status: "conflict" });
+      const second = (await store.acquireLease({
+        ...request,
+        ownerId: "owner-b",
+      }))!;
+      expect(
+        await store.claimFencedEffect(second, { ...effect, input: null }),
+      ).toEqual({ status: "conflict" });
       const ambiguous = { status: "needs_resolution", claimFencingToken: 1 };
       expect(await store.claimFencedEffect(second, effect)).toEqual(ambiguous);
-      await expect(store.completeFencedEffect(second, effect, null))
-        .rejects.toMatchObject({ code: "FENCED_EFFECT_NOT_CLAIMED" });
+      await expect(
+        store.completeFencedEffect(second, effect, null),
+      ).rejects.toMatchObject({ code: "FENCED_EFFECT_NOT_CLAIMED" });
       await store.releaseLease(second);
       const third = (await store.acquireLease(request))!;
       expect(third.fencingToken).toBe(3);
