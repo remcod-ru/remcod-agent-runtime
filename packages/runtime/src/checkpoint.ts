@@ -11,6 +11,7 @@ import {
 } from "@remcod/protocol";
 import { z } from "zod";
 
+import { createInspectionProjection } from "./checkpoint-projection.js";
 import type { RuntimeStore, SessionUpdate } from "./store.js";
 
 const count = z.number().int().nonnegative();
@@ -160,25 +161,27 @@ export function assertCheckpointCompatibility(
   }
 }
 
-/**
- * Read a bounded, fixed committed prefix after the checkpoint.
- * No provider, tool, lease acquisition or mutation is performed.
- */
-export async function* readCheckpointTail(
-  store: Pick<RuntimeStore, "getSession" | "readEvents">,
-  input: RuntimeCheckpoint,
-  query: CheckpointQuery,
-  pageSize = 100,
-): AsyncGenerator<RuntimeEvent> {
-  const checkpoint = RuntimeCheckpointSchema.parse(input);
-  assertCheckpointCompatibility(checkpoint, query);
+function validatePageSize(pageSize: number): void {
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1000) {
     throw new TypeError("Checkpoint pageSize must be between 1 and 1000");
   }
-  const current = await store.getSession(checkpoint.session.id);
+}
+
+type InspectionReader = Pick<RuntimeStore, "getSession" | "readEvents">;
+
+async function captureBoundary(
+  store: InspectionReader,
+  checkpoint: RuntimeCheckpoint,
+): Promise<RuntimeCheckpoint["session"]> {
+  const snapshot = SessionSchema.safeParse(
+    await store.getSession(checkpoint.session.id),
+  );
   const base = checkpoint.session;
+  if (!snapshot.success) {
+    throw new CheckpointRecoveryError("CHECKPOINT_INVALID_BOUNDARY");
+  }
+  const current = snapshot.data;
   if (
-    !current ||
     current.id !== base.id ||
     current.agentId !== base.agentId ||
     current.createdAt !== base.createdAt ||
@@ -188,7 +191,16 @@ export async function* readCheckpointTail(
   ) {
     throw new CheckpointRecoveryError("CHECKPOINT_INVALID_BOUNDARY");
   }
-  const end = current.lastEventCursor;
+  return current;
+}
+
+async function* readCapturedTail(
+  store: InspectionReader,
+  checkpoint: RuntimeCheckpoint,
+  end: number,
+  pageSize: number,
+): AsyncGenerator<RuntimeEvent> {
+  const base = checkpoint.session;
   let after = base.lastEventCursor;
   while (after < end) {
     const limit = Math.min(pageSize, end - after);
@@ -222,4 +234,83 @@ export async function* readCheckpointTail(
     for (const event of events) yield event;
     after = next;
   }
+}
+
+/**
+ * Read a bounded, fixed committed prefix after the checkpoint.
+ * No provider, tool, lease acquisition or mutation is performed.
+ */
+export async function* readCheckpointTail(
+  store: InspectionReader,
+  input: RuntimeCheckpoint,
+  query: CheckpointQuery,
+  pageSize = 100,
+): AsyncGenerator<RuntimeEvent> {
+  const checkpoint = RuntimeCheckpointSchema.parse(input);
+  assertCheckpointCompatibility(checkpoint, query);
+  validatePageSize(pageSize);
+  const current = await captureBoundary(store, checkpoint);
+  yield* readCapturedTail(store, checkpoint, current.lastEventCursor, pageSize);
+}
+
+export interface RestoredCheckpointInspection {
+  readonly checkpoint: RuntimeCheckpoint;
+  /** Authoritative session at the captured boundary, not inferred CAS count. */
+  readonly session: RuntimeCheckpoint["session"];
+  readonly state: RuntimeCheckpoint["state"];
+  /** Counts observed in tail events only; not a billing or resume budget. */
+  readonly observedTail: RuntimeCheckpoint["budgetState"];
+}
+
+/**
+ * Inspect the latest checkpoint and a fixed committed prefix of its tail.
+ * Never writes a checkpoint or authorizes execution.
+ */
+export async function restoreCheckpointInspection(
+  store: Pick<
+    CheckpointRuntimeStore,
+    "readLatestCheckpoint" | "getSession" | "readEvents"
+  >,
+  input: CheckpointQuery,
+  pageSize = 100,
+): Promise<RestoredCheckpointInspection | null> {
+  validatePageSize(pageSize);
+  const query = {
+    sessionId: SessionIdSchema.parse(input.sessionId),
+    revisions: CheckpointRevisionsSchema.parse(input.revisions),
+  };
+  const saved = await store.readLatestCheckpoint(query);
+  if (!saved) return null;
+  const parsed = RuntimeCheckpointSchema.safeParse(saved);
+  if (!parsed.success) {
+    throw new CheckpointRecoveryError("CHECKPOINT_INVALID_BOUNDARY");
+  }
+  const checkpoint = parsed.data;
+  assertCheckpointCompatibility(checkpoint, query);
+  const session = await captureBoundary(store, checkpoint);
+  const projection = createInspectionProjection(checkpoint);
+  const tail = readCapturedTail(
+    store,
+    checkpoint,
+    session.lastEventCursor,
+    pageSize,
+  );
+  for await (const event of tail) {
+    if (!projection.apply(event)) {
+      throw new CheckpointRecoveryError("CHECKPOINT_INVALID_HISTORY");
+    }
+  }
+  if (projection.status !== session.status) {
+    throw new CheckpointRecoveryError("CHECKPOINT_INVALID_HISTORY");
+  }
+  const observed = CheckpointBudgetSchema.safeParse(projection.observed);
+  if (!observed.success) {
+    throw new CheckpointRecoveryError("CHECKPOINT_INVALID_HISTORY");
+  }
+  return {
+    checkpoint,
+    session,
+    state: projection.state(),
+    observedTail: observed.data,
+  };
 }

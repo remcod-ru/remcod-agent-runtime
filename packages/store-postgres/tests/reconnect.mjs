@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import process from "node:process";
 
 import { createId } from "@remcod/protocol";
-import { readCheckpointTail } from "@remcod/runtime";
+import {
+  readCheckpointTail,
+  restoreCheckpointInspection,
+} from "@remcod/runtime";
 
 import { openTestStore } from "./psql-pool.mjs";
 
@@ -103,6 +106,12 @@ if (process.argv[2] === "write") {
     tail.push([event.cursor, event.type]);
   }
   assert.deepEqual(tail, [[3, "session.status_changed"]]);
+  const restored = await restoreCheckpointInspection(store, query, 1);
+  assert.equal(restored?.session.status, "completed");
+  assert.equal(restored?.session.version, 2);
+  assert.equal(restored?.session.lastEventCursor, 3);
+  assert.deepEqual(restored?.state, checkpointDraft.state);
+  assert.deepEqual(restored?.observedTail, checkpointDraft.budgetState);
   const claim = await store.claimIdempotency("scope", "key", "fingerprint");
   assert.deepEqual(claim, {
     status: "completed",

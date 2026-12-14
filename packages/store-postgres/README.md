@@ -79,11 +79,23 @@ prefix after a compatible checkpoint in pages of 1–1000 records. It rejects
 gaps, cross-session records, malformed records and inconsistent pagination.
 New events committed during inspection are outside this prefix.
 
-The snapshot is inspection-only, not an executable continuation or proof that
-its projection was reconstructed from history. Automatic checkpoint creation
-from live execution, full tail reduction, authoritative budgets, wait
-continuation, leases/fencing and recovery of ambiguous effects are separate
-gates. Neither API can call a provider or tool. No execution resume is enabled.
+Use `restoreCheckpointInspection(store, query, pageSize)` to load the latest
+compatible checkpoint and incrementally reduce its validated tail. The
+result contains the authoritative captured session (including version and
+cursor), reconstructed turns/steps, the original checkpoint, and observed
+tail counters. This captures one prefix even during concurrent appends.
+Inconsistent transitions, orphan references and final status mismatches fail
+closed. A terminal session event restores the turn output even if the final
+model step predates the checkpoint. JSON null remains a valid result.
+
+The checkpoint projection is trusted input from the composition root, not
+proof that it was reconstructed from history. Observed tail usage is not an
+authoritative cost or execution budget: unsuccessful model responses can
+consume tokens without a model.completed event. Waiting-input status does
+not reconstruct pending approval/request contents from the prefix. Automatic
+checkpoint creation from live execution, executable continuation, leases,
+fencing and authoritative budgets remain separate gates. Neither API calls
+a provider or tool. No execution resume is enabled.
 
 ## Bootstrap
 
