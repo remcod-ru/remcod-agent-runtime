@@ -146,7 +146,7 @@ async function fixture() {
 }
 
 describe("restore checkpoint inspection", () => {
-  it("reduces bounded tail and uses the authoritative session boundary", async () => {
+  it("reduces tail at the authoritative session boundary", async () => {
     const { store, reader } = await fixture();
     await store.appendEvents(session.id, 4, [
       {
@@ -188,7 +188,7 @@ describe("restore checkpoint inspection", () => {
     expect(result?.checkpoint.budgetState).toEqual(draft.budgetState);
   });
 
-  it("uses the terminal event when model output predates the checkpoint", async () => {
+  it("restores final output from the terminal event", async () => {
     const { store, reader, setCheckpoint } = await fixture();
     await store.appendEvents(session.id, 4, [
       {
@@ -218,7 +218,7 @@ describe("restore checkpoint inspection", () => {
     expect(result?.observedTail).toEqual(zero);
   });
 
-  it("preserves waiting-input status without authorizing continuation", async () => {
+  it("preserves waiting-input status", async () => {
     const { store, reader } = await fixture();
     await store.compareAndSetSession(
       session.id,
@@ -248,7 +248,7 @@ describe("restore checkpoint inspection", () => {
     expect(await store.getSession(session.id)).toEqual(result?.session);
   });
 
-  it("captures one prefix even when another writer appends during paging", async () => {
+  it("ignores concurrent appends beyond the captured prefix", async () => {
     const { store, reader } = await fixture();
     const [first, second, third] = completedEvents();
     await store.compareAndSetSession(
@@ -282,7 +282,7 @@ describe("restore checkpoint inspection", () => {
     expect((await store.getSession(session.id))?.lastEventCursor).toBe(8);
   });
 
-  it("rejects orphan transitions and contradictory committed status", async () => {
+  it("rejects orphan transitions and contradictory status", async () => {
     const { store, reader } = await fixture();
     await store.appendEvents(session.id, 4, [
       {
@@ -305,14 +305,13 @@ describe("restore checkpoint inspection", () => {
     await expect(mismatch).rejects.toThrow("CHECKPOINT_INVALID_HISTORY");
   });
 
-  it("returns null for missing checkpoint and rejects corrupt snapshots", async () => {
+  it("handles missing checkpoints and rejects corrupt ones", async () => {
     const { reader } = await fixture();
     const empty = { ...reader, readLatestCheckpoint: async () => null };
     expect(await restoreCheckpointInspection(empty, query)).toBeNull();
     const corrupt = {
       ...reader,
-      readLatestCheckpoint: async () =>
-        ({ formatVersion: 999 }) as never,
+      readLatestCheckpoint: async () => ({ formatVersion: 999 }) as never,
     };
     const result = restoreCheckpointInspection(corrupt, query);
     await expect(result).rejects.toThrow("CHECKPOINT_INVALID_BOUNDARY");

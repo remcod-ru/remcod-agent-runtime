@@ -2,6 +2,8 @@ import { createId, type NewEvent, type Session } from "@remcod/protocol";
 import {
   CursorConflictError,
   readCheckpointTail,
+  restoreCheckpointInspection,
+  type RuntimeStore,
   type CheckpointDraft,
   IdempotencyStateError,
   SessionAlreadyExistsError,
@@ -404,7 +406,50 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
         model: { providerId: model.id, model: "scripted-v1" },
         tools: [tool],
       });
-      const runtime = createRuntime({ agents: [agent], providers, store });
+      // Test composition captures the first transition to running atomically.
+      // Production runtime checkpoint publication remains a separate gate.
+      const withCheckpoint: RuntimeStore = {
+        createSession: store.createSession.bind(store),
+        getSession: store.getSession.bind(store),
+        appendEvents: store.appendEvents.bind(store),
+        readEvents: store.readEvents.bind(store),
+        claimIdempotency: store.claimIdempotency.bind(store),
+        completeIdempotency: store.completeIdempotency.bind(store),
+        async compareAndSetSession(id, expectedVersion, update, events) {
+          if (update.status !== "running") {
+            return store.compareAndSetSession(
+              id,
+              expectedVersion,
+              update,
+              events,
+            );
+          }
+          const current = await store.getSession(id);
+          const created = events.find((item) => item.type === "turn.created");
+          if (!current || !created) throw new Error("Missing turn boundary");
+          const checkpoint = await store.compareAndSetSessionWithCheckpoint({
+            sessionId: id,
+            expectedVersion,
+            expectedCursor: current.lastEventCursor,
+            update,
+            events,
+            checkpoint: {
+              ...inspectionDraft,
+              state: {
+                kind: "inspection",
+                turns: [created.data.turn],
+                steps: [],
+              },
+            },
+          });
+          return checkpoint.session;
+        },
+      };
+      const runtime = createRuntime({
+        agents: [agent],
+        providers,
+        store: withCheckpoint,
+      });
       const session = await runtime.createSession({
         agentId: createId("AgentId", agent.id),
       });
@@ -425,6 +470,35 @@ describe.skipIf(!process.env.REMCOD_TEST_POSTGRES_COMPOSE)(
       );
       expect(completed).toBe(true);
       model.assertExhausted();
+
+      const query = {
+        sessionId: session.id,
+        revisions: inspectionDraft.revisions,
+      };
+      const restored = await restoreCheckpointInspection(store, query, 2);
+      expect(restored?.session).toEqual(result.session);
+      expect(restored?.state.turns).toHaveLength(1);
+      expect(restored?.state.turns[0]).toMatchObject({
+        id: result.turn.id,
+        status: "completed",
+        output: result.output,
+      });
+      const steps = restored?.state.steps.map(({ kind, status }) => ({
+        kind,
+        status,
+      }));
+      expect(steps).toEqual([
+        { kind: "model", status: "completed" },
+        { kind: "tool", status: "completed" },
+        { kind: "model", status: "completed" },
+      ]);
+      expect(restored?.observedTail).toEqual({
+        steps: 3,
+        modelCalls: 2,
+        toolCalls: 1,
+        ...result.usage,
+      });
+      expect(model.requests).toHaveLength(2);
     });
 
     it("serializes writes across independent pools", async () => {
