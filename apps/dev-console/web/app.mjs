@@ -1,3 +1,10 @@
+import {
+  formatTraceDuration,
+  summarizeTrace,
+  traceEventLabel,
+  traceEventMatches,
+} from "./trace-inspection.mjs";
+
 const byId = (id) => document.getElementById(id);
 const mode = byId("mode");
 const scenario = byId("scenario");
@@ -68,22 +75,106 @@ function showRun(run) {
     run.mode !== "demo" || run.status !== "completed";
 }
 
-function addEvents(items) {
-  for (const event of items) {
-    const li = document.createElement("li");
+const inspectionKinds = {
+  model: "Модель",
+  tool: "Инструмент",
+  compaction: "Сжатие контекста",
+};
+
+function renderInspection() {
+  const snapshot = summarizeTrace(events);
+  const { counts, integrity, steps } = snapshot;
+  byId("trace-steps").textContent = counts.steps;
+  byId("trace-models").textContent = counts.modelCalls;
+  byId("trace-tools").textContent = counts.toolCalls;
+  byId("trace-errors").textContent = counts.errorEvents;
+  byId("trace-duration").textContent = formatTraceDuration(snapshot.elapsedMs);
+  byId("trace-integrity").textContent = integrity.valid
+    ? "Проверено событий: " + integrity.cursor
+    : "Нарушение журнала: " + integrity.error;
+  byId("trace-usage").textContent =
+    counts.observedInputTokens + " / " + counts.observedOutputTokens;
+  byId("export-inspection").disabled = events.length === 0 || !integrity.valid;
+  const list = byId("trace-timeline");
+  list.replaceChildren();
+  for (const [index, step] of steps.entries()) {
+    const item = document.createElement("li");
+    item.className = "trace-step";
+    const number = document.createElement("span");
+    number.className = "trace-step-index";
+    number.textContent = String(index + 1);
+    const content = document.createElement("div");
+    content.className = "trace-step-info";
+    const title = document.createElement("strong");
+    title.textContent = step.label || step.kind;
+    const metadata = document.createElement("small");
+    const parts = [inspectionKinds[step.kind] ?? step.kind];
+    if (step.modelAttempts > 0) {
+      parts.push("Попытки: " + step.modelAttempts);
+      parts.push("Токены: " + step.inputTokens + " / " + step.outputTokens);
+    }
+    if (step.durationMs !== null) {
+      parts.push(formatTraceDuration(step.durationMs));
+    }
+    metadata.textContent = parts.join(" · ");
+    content.append(title, metadata);
+    const status = document.createElement("span");
+    status.className = "trace-step-status";
+    status.dataset.status = step.status;
+    status.textContent = states[step.status] ?? step.status;
+    item.append(number, content, status);
+    list.append(item);
+  }
+  byId("trace-empty").hidden = steps.length > 0;
+}
+
+function applyEventFilters() {
+  const filter = byId("event-filter").value;
+  const search = byId("event-search").value;
+  const items = byId("events").children;
+  let visible = 0;
+  for (const [index, event] of events.entries()) {
+    const matched = traceEventMatches(event, filter, search);
+    items[index].hidden = !matched;
+    if (matched) visible += 1;
+  }
+  byId("event-visible").textContent = visible + " из " + events.length;
+}
+
+function setRawPayloads(enabled) {
+  const items = byId("events").children;
+  for (const [index, event] of events.entries()) {
+    const item = items[index];
+    const previous = item.querySelector("details");
+    if (previous) previous.remove();
+    if (!enabled) continue;
     const details = document.createElement("details");
     const summary = document.createElement("summary");
-    summary.textContent = event.cursor + " · " + event.type;
+    summary.textContent = "Исходные данные";
     const data = document.createElement("pre");
     data.textContent = JSON.stringify(event.data, null, 2);
     details.append(summary, data);
-    li.append(details);
+    item.append(details);
+  }
+}
+
+function addEvents(items) {
+  if (!items.length) return;
+  for (const event of items) {
+    const li = document.createElement("li");
+    const label = document.createElement("div");
+    label.className = "event-title";
+    label.textContent = event.cursor + " · " + traceEventLabel(event);
+    li.append(label);
     byId("events").append(li);
     events.push(event);
     after = event.cursor;
   }
   byId("event-count").textContent = events.length;
   byId("export").disabled = events.length === 0;
+  setRawPayloads(byId("raw-payloads").checked);
+  applyEventFilters();
+  renderInspection();
 }
 
 async function updateHistory() {
@@ -135,6 +226,9 @@ function selectRun(id) {
   events = [];
   byId("events").replaceChildren();
   byId("event-count").textContent = "0";
+  byId("raw-payloads").checked = false;
+  applyEventFilters();
+  renderInspection();
   byId("export").disabled = true;
   byId("export-eve").disabled = true;
   byId("output").textContent = "—";
@@ -179,6 +273,26 @@ cancel.addEventListener("click", async () => {
   }
 });
 
+byId("event-filter").addEventListener("change", applyEventFilters);
+byId("event-search").addEventListener("input", applyEventFilters);
+byId("raw-payloads").addEventListener("change", () => {
+  setRawPayloads(byId("raw-payloads").checked);
+});
+
+byId("export-inspection").addEventListener("click", () => {
+  const snapshot = summarizeTrace(events);
+  if (!snapshot.integrity.valid) return;
+  const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "remcod-run-inspection.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
 byId("export").addEventListener("click", () => {
   const blob = new Blob([JSON.stringify(events, null, 2)], {
     type: "application/json",
@@ -212,6 +326,8 @@ byId("export-eve").addEventListener("click", async () => {
 });
 
 try {
+  renderInspection();
+  applyEventFilters();
   config = await request("/api/config");
   mode.options[1].disabled = !config.liveEnabled;
   byId("config").textContent = config.liveEnabled
