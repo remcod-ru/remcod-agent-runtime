@@ -64,6 +64,8 @@ function showRun(run) {
   byId("input-tokens").textContent = run.usage?.inputTokens ?? "—";
   byId("output-tokens").textContent = run.usage?.outputTokens ?? "—";
   cancel.disabled = run.status !== "running" || run.cancellationRequested;
+  byId("export-eve").disabled =
+    run.mode !== "demo" || run.status !== "completed";
 }
 
 function addEvents(items) {
@@ -134,6 +136,7 @@ function selectRun(id) {
   byId("events").replaceChildren();
   byId("event-count").textContent = "0";
   byId("export").disabled = true;
+  byId("export-eve").disabled = true;
   byId("output").textContent = "—";
   byId("question").textContent = "Загрузка…";
   byId("status").textContent = "Загрузка";
@@ -186,6 +189,26 @@ byId("export").addEventListener("click", () => {
   link.download = "remcod-run-" + selected + ".json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+byId("export-eve").addEventListener("click", async () => {
+  if (!selected) return;
+  const id = selected;
+  try {
+    const response = await fetch("/api/runs/" + id + "/eve-replay");
+    if (!response.ok) {
+      const data = await response.json();
+      throw new Error(data.error ?? "REPLAY_FAILED");
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "remcod-eve-fixture.ndjson";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    errorMessage(error);
+  }
 });
 
 try {

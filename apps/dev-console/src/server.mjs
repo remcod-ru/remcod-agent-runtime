@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
+import { EVE_FIXTURE_CONTRACT } from "./eve-replay.mjs";
 import { createPlayground, PlaygroundError } from "./service.mjs";
 
 const assets = new Map([
@@ -11,7 +12,13 @@ const assets = new Map([
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
 ]);
 
-function send(response, status, value, type = "application/json") {
+function send(
+  response,
+  status,
+  value,
+  type = "application/json",
+  extraHeaders = {},
+) {
   response.writeHead(status, {
     "Content-Type": type,
     "Cache-Control": "no-store",
@@ -22,6 +29,7 @@ function send(response, status, value, type = "application/json") {
       "default-src 'none'; script-src 'self'; style-src 'self'; " +
       "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; " +
       "base-uri 'none'",
+    ...extraHeaders,
   });
   response.end(type === "application/json" ? JSON.stringify(value) : value);
 }
@@ -47,11 +55,11 @@ async function readJson(request) {
   }
 }
 
-function cursorOf(url) {
-  const values = url.searchParams.getAll("after");
+function cursorOf(url, keyName = "after") {
+  const values = url.searchParams.getAll(keyName);
   if (
     values.length > 1 ||
-    [...url.searchParams.keys()].some((key) => key !== "after") ||
+    [...url.searchParams.keys()].some((key) => key !== keyName) ||
     (values.length === 1 && !/^(0|[1-9]\d*)$/.test(values[0]))
   ) {
     throw new PlaygroundError(400, "INVALID_CURSOR");
@@ -93,6 +101,20 @@ export function createPlaygroundServer(service) {
           const run = await service.start(await readJson(request));
           return send(response, 202, run);
         }
+      }
+      const replay = /^\/api\/runs\/([0-9a-f-]{36})\/eve-replay$/.exec(
+        pathname,
+      );
+      if (method === "GET" && replay) {
+        const result = await service.eveReplay(
+          replay[1],
+          cursorOf(url, "startIndex"),
+        );
+        return send(response, 200, result.body, "application/x-ndjson", {
+          "Content-Disposition": 'attachment; filename="eve-demo.ndjson"',
+          "X-REMCOD-Replay-Contract": EVE_FIXTURE_CONTRACT,
+          "X-Eve-Stream-Tail-Index": String(result.tailIndex),
+        });
       }
       const match = /^\/api\/runs\/([0-9a-f-]{36})(\/cancel)?$/.exec(pathname);
       if (match) {

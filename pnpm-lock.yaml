@@ -32,6 +32,9 @@ importers:
 
   apps/dev-console:
     dependencies:
+      "@remcod/protocol":
+        specifier: workspace:*
+        version: link:../../packages/protocol
       "@remcod/sdk":
         specifier: workspace:*
         version: link:../../packages/sdk
