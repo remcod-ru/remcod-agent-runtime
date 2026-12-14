@@ -552,7 +552,7 @@ class PostgresRuntimeStore implements FencedRuntimeStore {
     const fingerprint = canonicalEffectInput(effect.input);
     const capability = opaque(effect.capability);
     const encodedFingerprint = opaque(fingerprint, false);
-    return this.#withEffect(lease, async (client, key) => {
+    return this.#withEffect<FencedEffectClaim>(lease, async (client, key) => {
       const parameters = [...key, opaque(effect.key)];
       const inserted = await query(
         client,
