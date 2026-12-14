@@ -102,7 +102,9 @@ export function createPlaygroundServer(service) {
           return send(response, 202, run);
         }
       }
-      const replay = /^\/api\/runs\/([0-9a-f-]{36})\/eve-replay$/.exec(pathname);
+      const replay = /^\/api\/runs\/([0-9a-f-]{36})\/eve-replay$/.exec(
+        pathname,
+      );
       if (method === "GET" && replay) {
         const result = await service.eveReplay(
           replay[1],

@@ -28,8 +28,3 @@ jobs:
         run: pnpm legal:licenses
       - name: PostgreSQL migration integration
         run: pnpm db:test
-      - name: Print fixture formatting patch on failure
-        if: failure()
-        run: |
-          pnpm exec prettier --write apps/dev-console/src/eve-replay.mjs apps/dev-console/src/eve-replay.test.mjs apps/dev-console/src/server.mjs
-          git diff -- apps/dev-console/src/eve-replay.mjs apps/dev-console/src/eve-replay.test.mjs apps/dev-console/src/server.mjs

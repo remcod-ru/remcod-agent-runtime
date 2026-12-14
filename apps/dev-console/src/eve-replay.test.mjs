@@ -208,7 +208,9 @@ describe("source-derived Eve replay fixture", () => {
       const url = origin + "/api/runs/" + id + "/eve-replay";
       const full = await fetch(url);
       expect(full.status).toBe(200);
-      expect(full.headers.get("content-type")).toContain("application/x-ndjson");
+      expect(full.headers.get("content-type")).toContain(
+        "application/x-ndjson",
+      );
       expect(full.headers.get("x-remcod-replay-contract")).toBe(
         "eve-v27-fixture-1",
       );

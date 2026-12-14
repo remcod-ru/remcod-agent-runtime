@@ -86,12 +86,10 @@ export function projectEveFixture(rawSession, rawEvents) {
         break;
       case "session.status_changed":
         if (data.from !== sessionStatus) invalid();
-        if (
-          !(
-            (data.from === "idle" && data.to === "running") ||
-            (data.from === "running" && data.to === "completed")
-          )
-        ) {
+        if (!(
+          (data.from === "idle" && data.to === "running") ||
+          (data.from === "running" && data.to === "completed")
+        )) {
           unsupported();
         }
         sessionStatus = data.to;
@@ -112,12 +110,10 @@ export function projectEveFixture(rawSession, rawEvents) {
         if (!turnId || event.turnId !== turnId || data.from !== turnStatus) {
           invalid();
         }
-        if (
-          !(
-            (data.from === "queued" && data.to === "running") ||
-            (data.from === "running" && data.to === "completed")
-          )
-        ) {
+        if (!(
+          (data.from === "queued" && data.to === "running") ||
+          (data.from === "running" && data.to === "completed")
+        )) {
           unsupported();
         }
         turnStatus = data.to;
