@@ -9,6 +9,12 @@ import {
   type SessionId,
 } from "@remcod/protocol";
 import {
+  AcquireLeaseSchema,
+  ExecutionLeaseSchema,
+  FencedEffectSchema,
+  LeaseError,
+  LeaseTtlSchema,
+  canonicalEffectInput,
   CheckpointBudgetSchema,
   CheckpointDraftSchema,
   CheckpointRecordSchema,
@@ -25,7 +31,11 @@ import {
   type IdempotencyClaim,
   type CheckpointDraft,
   type CheckpointQuery,
-  type CheckpointRuntimeStore,
+  type AcquireLease,
+  type ExecutionLease,
+  type FencedEffect,
+  type FencedEffectClaim,
+  type FencedRuntimeStore,
   type CheckpointWrite,
   type RuntimeCheckpoint,
   type SessionUpdate,
@@ -184,13 +194,17 @@ const sessionKey =
 const idempotencyKey =
   "tenant_id = decode($1, 'hex') AND runtime_id = decode($2, 'hex')" +
   " AND scope = decode($3, 'hex') AND key = decode($4, 'hex')";
+const effectKey = sessionKey + " AND effect_key = decode($4, 'hex')";
+const leaseReturning =
+  "fencing_token::text AS fencing_token, " +
+  "floor(extract(epoch FROM expires_at) * 1000)::bigint::text AS expiry_ms";
 const sessionColumns =
   "encode(session_id, 'hex') AS session_id, " +
   "encode(agent_id, 'hex') AS agent_id, protocol_version, status, " +
   "version::text AS version, last_event_cursor::text AS last_event_cursor, " +
   "created_at, updated_at";
 
-class PostgresRuntimeStore implements CheckpointRuntimeStore {
+class PostgresRuntimeStore implements FencedRuntimeStore {
   readonly #pool: PostgresPool;
   readonly #scope: readonly [string, string];
 
@@ -309,6 +323,334 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
     );
   }
 
+  #checkedLease(input: ExecutionLease): ExecutionLease {
+    const lease = ExecutionLeaseSchema.parse(input);
+    if (
+      opaque(lease.tenantId) !== this.#scope[0] ||
+      opaque(lease.runtimeId) !== this.#scope[1]
+    ) {
+      throw new LeaseError("LEASE_SCOPE_MISMATCH");
+    }
+    return lease;
+  }
+
+  #leaseResult(
+    sessionId: SessionId,
+    ownerId: string,
+    row: PostgresRow,
+  ): ExecutionLease {
+    const result = ExecutionLeaseSchema.safeParse({
+      sessionId,
+      ownerId,
+      tenantId: fromOpaque(this.#scope[0]),
+      runtimeId: fromOpaque(this.#scope[1]),
+      fencingToken: readCounter(row.fencing_token),
+      expiresAtMs: readCounter(row.expiry_ms),
+    });
+    if (!result.success) return invalidRecord();
+    return result.data;
+  }
+
+  /** All lease operations and managed writes lock the session row first. */
+  async #leaseRow(
+    client: PostgresClient,
+    key: readonly string[],
+  ): Promise<PostgresRow | null> {
+    const rows = await query(
+      client,
+      "SELECT fencing_token::text AS fencing_token, " +
+        "encode(owner_id, 'hex') AS owner_id, " +
+        "CASE WHEN expires_at > clock_timestamp() THEN 'active' " +
+        "ELSE 'inactive' END AS lease_state " +
+        "FROM remcod_runtime.leases WHERE " +
+        sessionKey +
+        " FOR UPDATE",
+      key,
+    );
+    if (rows.length === 0) return null;
+    if (rows.length !== 1) return invalidRecord();
+    return rows[0];
+  }
+
+  async #guardLease(
+    client: PostgresClient,
+    key: readonly string[],
+    lease?: ExecutionLease,
+  ): Promise<void> {
+    const row = await this.#leaseRow(client, key);
+    if (!lease) {
+      // A lease row permanently marks admission to managed execution.
+      // Neither expiry nor release permits fallback to unfenced writes.
+      if (row) throw new LeaseError("LEASE_REQUIRED");
+      return;
+    }
+    if (
+      !row ||
+      row.lease_state !== "active" ||
+      row.owner_id !== opaque(lease.ownerId) ||
+      readCounter(row.fencing_token) !== lease.fencingToken
+    ) {
+      throw new LeaseError("LEASE_LOST");
+    }
+  }
+
+  async acquireLease(input: AcquireLease): Promise<ExecutionLease | null> {
+    const request = AcquireLeaseSchema.parse(input);
+    const key = this.#key(request.sessionId);
+    return withClient(this.#pool, true, async (client) => {
+      const current = await this.#session(client, request.sessionId, key, true);
+      if (!current) throw new SessionNotFoundError(request.sessionId);
+      if (["completed", "failed", "cancelled"].includes(current.status)) {
+        throw new LeaseError("LEASE_SESSION_TERMINAL");
+      }
+      const existing = await this.#leaseRow(client, key);
+      if (
+        !existing &&
+        (current.status !== "idle" ||
+          current.version !== 0 ||
+          current.lastEventCursor !== 1)
+      ) {
+        // Old idempotency keys have no session foreign key. Never reinterpret
+        // an already-executed legacy session as a fresh managed execution.
+        throw new LeaseError("LEASE_ADOPTION_REQUIRES_FRESH_SESSION");
+      }
+      const rows = await query(
+        client,
+        "INSERT INTO remcod_runtime.leases AS l " +
+          "(tenant_id, runtime_id, session_id, owner_id, fencing_token, expires_at) " +
+          "VALUES (decode($1, 'hex'), decode($2, 'hex'), decode($3, 'hex'), " +
+          "decode($4, 'hex'), 1, clock_timestamp() + $5::integer * interval '1 millisecond') " +
+          "ON CONFLICT (tenant_id, runtime_id, session_id) DO UPDATE SET " +
+          "owner_id = EXCLUDED.owner_id, fencing_token = l.fencing_token + 1, " +
+          "expires_at = clock_timestamp() + $5::integer * interval '1 millisecond' " +
+          "WHERE l.owner_id IS NULL OR l.expires_at <= clock_timestamp() RETURNING " +
+          leaseReturning,
+        [...key, opaque(request.ownerId), request.ttlMs],
+      );
+      if (rows.length === 0) return null;
+      if (rows.length !== 1) return invalidRecord();
+      return this.#leaseResult(request.sessionId, request.ownerId, rows[0]);
+    });
+  }
+
+  async renewLease(input: ExecutionLease, ttlMs: number): Promise<ExecutionLease> {
+    const lease = this.#checkedLease(input);
+    const ttl = LeaseTtlSchema.parse(ttlMs);
+    const key = this.#key(lease.sessionId);
+    return withClient(this.#pool, true, async (client) => {
+      const current = await this.#session(client, lease.sessionId, key, true);
+      if (!current) throw new LeaseError("LEASE_LOST");
+      const rows = await query(
+        client,
+        "UPDATE remcod_runtime.leases SET expires_at = GREATEST(expires_at, " +
+          "clock_timestamp() + $6::integer * interval '1 millisecond') WHERE " +
+          sessionKey +
+          " AND owner_id = decode($4, 'hex') AND fencing_token = $5 " +
+          "AND expires_at > clock_timestamp() RETURNING " +
+          leaseReturning,
+        [...key, opaque(lease.ownerId), lease.fencingToken, ttl],
+      );
+      if (rows.length === 0) throw new LeaseError("LEASE_LOST");
+      if (rows.length !== 1) return invalidRecord();
+      return this.#leaseResult(lease.sessionId, lease.ownerId, rows[0]);
+    });
+  }
+
+  async #clearLease(input: ExecutionLease, expired: boolean): Promise<boolean> {
+    const lease = this.#checkedLease(input);
+    const key = this.#key(lease.sessionId);
+    return withClient(this.#pool, true, async (client) => {
+      const current = await this.#session(client, lease.sessionId, key, true);
+      if (!current) return false;
+      const rows = await query(
+        client,
+        "UPDATE remcod_runtime.leases SET owner_id = NULL, expires_at = NULL WHERE " +
+          sessionKey +
+          " AND owner_id = decode($4, 'hex') AND fencing_token = $5 " +
+          (expired
+            ? "AND expires_at <= clock_timestamp() RETURNING 1"
+            : "AND expires_at > clock_timestamp() RETURNING 1"),
+        [...key, opaque(lease.ownerId), lease.fencingToken],
+      );
+      if (rows.length > 1) return invalidRecord();
+      return rows.length === 1;
+    });
+  }
+
+  async releaseLease(lease: ExecutionLease): Promise<void> {
+    if (!(await this.#clearLease(lease, false))) {
+      throw new LeaseError("LEASE_LOST");
+    }
+  }
+
+  async expireLease(lease: ExecutionLease): Promise<boolean> {
+    return this.#clearLease(lease, true);
+  }
+
+  async compareAndSetLeasedSession(
+    input: ExecutionLease,
+    expectedVersion: number,
+    update: SessionUpdate,
+    events: readonly NewEvent[],
+  ): Promise<Session> {
+    const lease = this.#checkedLease(input);
+    const result = await this.#commitSession(
+      lease.sessionId,
+      expectedVersion,
+      update,
+      events,
+      undefined,
+      lease,
+    );
+    return result.session;
+  }
+
+  async compareAndSetLeasedSessionWithCheckpoint(
+    input: ExecutionLease,
+    write: CheckpointWrite,
+  ): Promise<RuntimeCheckpoint> {
+    const lease = this.#checkedLease(input);
+    if (lease.sessionId !== write.sessionId) {
+      throw new LeaseError("LEASE_SCOPE_MISMATCH");
+    }
+    return this.#checkpointCommit(write, lease);
+  }
+
+  async appendLeasedEvents(
+    input: ExecutionLease,
+    expectedCursor: number,
+    events: readonly NewEvent[],
+  ): Promise<readonly RuntimeEvent[]> {
+    const lease = this.#checkedLease(input);
+    return this.#append(lease.sessionId, expectedCursor, events, lease);
+  }
+
+  async #withEffect<T>(
+    lease: ExecutionLease,
+    work: (client: PostgresClient, key: readonly string[]) => Promise<T>,
+  ): Promise<T> {
+    const key = this.#key(lease.sessionId);
+    return withClient(this.#pool, true, async (client) => {
+      const current = await this.#session(client, lease.sessionId, key, true);
+      if (!current) throw new LeaseError("LEASE_LOST");
+      await this.#guardLease(client, key, lease);
+      if (current.status !== "running") {
+        throw new LeaseError("LEASE_SESSION_NOT_RUNNING");
+      }
+      const result = await work(client, key);
+      await this.#guardLease(client, key, lease);
+      return result;
+    });
+  }
+
+  async claimFencedEffect(
+    input: ExecutionLease,
+    rawEffect: FencedEffect,
+  ): Promise<FencedEffectClaim> {
+    const lease = this.#checkedLease(input);
+    const effect = FencedEffectSchema.parse(rawEffect);
+    const fingerprint = canonicalEffectInput(effect.input);
+    const capability = opaque(effect.capability);
+    const encodedFingerprint = opaque(fingerprint, false);
+    return this.#withEffect(lease, async (client, key) => {
+      const parameters = [...key, opaque(effect.key)];
+      const inserted = await query(
+        client,
+        "INSERT INTO remcod_runtime.fenced_effects " +
+          "(tenant_id, runtime_id, session_id, effect_key, capability, fingerprint, " +
+          "claim_fencing_token, status, value) VALUES " +
+          "(decode($1, 'hex'), decode($2, 'hex'), decode($3, 'hex'), " +
+          "decode($4, 'hex'), decode($5, 'hex'), decode($6, 'hex'), " +
+          "$7, 'in_flight', NULL) " +
+          "ON CONFLICT (tenant_id, runtime_id, session_id, effect_key) " +
+          "DO NOTHING RETURNING 1",
+        [...parameters, capability, encodedFingerprint, lease.fencingToken],
+      );
+      if (inserted.length === 1) return { status: "claimed" };
+      if (inserted.length !== 0) return invalidRecord();
+      const rows = await query(
+        client,
+        "SELECT encode(capability, 'hex') AS capability, " +
+          "encode(fingerprint, 'hex') AS fingerprint, " +
+          "claim_fencing_token::text AS claim_token, status, value::text AS value " +
+          "FROM remcod_runtime.fenced_effects WHERE " +
+          effectKey +
+          " FOR UPDATE",
+        parameters,
+      );
+      if (rows.length !== 1) return invalidRecord();
+      const row = rows[0];
+      const claimToken = readCounter(row.claim_token);
+      if (claimToken < 1 || claimToken > lease.fencingToken) {
+        return invalidRecord();
+      }
+      if (
+        fromOpaque(row.capability) !== effect.capability ||
+        fromOpaque(row.fingerprint, false) !== fingerprint
+      ) {
+        return { status: "conflict" };
+      }
+      if (row.status === "completed" && typeof row.value === "string") {
+        try {
+          return {
+            status: "completed",
+            value: JsonValueSchema.parse(JSON.parse(row.value)),
+          };
+        } catch {
+          return invalidRecord();
+        }
+      }
+      if (row.value !== null) return invalidRecord();
+      if (row.status === "in_flight") {
+        if (claimToken === lease.fencingToken) return { status: "in_flight" };
+        const marked = await query(
+          client,
+          "UPDATE remcod_runtime.fenced_effects SET status = 'needs_resolution' " +
+            "WHERE " +
+            effectKey +
+            " AND status = 'in_flight' RETURNING 1",
+          parameters,
+        );
+        if (marked.length !== 1) return invalidRecord();
+      } else if (row.status !== "needs_resolution") {
+        return invalidRecord();
+      }
+      return { status: "needs_resolution", claimFencingToken: claimToken };
+    });
+  }
+
+  async completeFencedEffect(
+    input: ExecutionLease,
+    rawEffect: FencedEffect,
+    value: JsonValue,
+  ): Promise<void> {
+    const lease = this.#checkedLease(input);
+    const effect = FencedEffectSchema.parse(rawEffect);
+    const encoded = JSON.stringify(JsonValueSchema.parse(value));
+    const fingerprint = opaque(canonicalEffectInput(effect.input), false);
+    await this.#withEffect(lease, async (client, key) => {
+      const rows = await query(
+        client,
+        "UPDATE remcod_runtime.fenced_effects SET status = 'completed', " +
+          "value = $8::json WHERE " +
+          effectKey +
+          " AND capability = decode($5, 'hex') " +
+          "AND fingerprint = decode($6, 'hex') AND claim_fencing_token = $7 " +
+          "AND status = 'in_flight' RETURNING 1",
+        [
+          ...key,
+          opaque(effect.key),
+          opaque(effect.capability),
+          fingerprint,
+          lease.fencingToken,
+          encoded,
+        ],
+      );
+      if (rows.length === 0) throw new LeaseError("FENCED_EFFECT_NOT_CLAIMED");
+      if (rows.length !== 1) return invalidRecord();
+    });
+  }
+
   async compareAndSetSession(
     id: SessionId,
     expectedVersion: number,
@@ -327,6 +669,13 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
   async compareAndSetSessionWithCheckpoint(
     input: CheckpointWrite,
   ): Promise<RuntimeCheckpoint> {
+    return this.#checkpointCommit(input);
+  }
+
+  async #checkpointCommit(
+    input: CheckpointWrite,
+    lease?: ExecutionLease,
+  ): Promise<RuntimeCheckpoint> {
     const checkpoint = CheckpointDraftSchema.parse(input.checkpoint);
     counter("expectedCursor", input.expectedCursor);
     if (input.events.length === 0) {
@@ -338,6 +687,7 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
       input.update,
       input.events,
       { expectedCursor: input.expectedCursor, checkpoint },
+      lease,
     );
     if (!result.checkpoint) return invalidRecord();
     return result.checkpoint;
@@ -352,6 +702,7 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
       readonly expectedCursor: number;
       readonly checkpoint: CheckpointDraft;
     },
+    lease?: ExecutionLease,
   ): Promise<{ session: Session; checkpoint: RuntimeCheckpoint | null }> {
     counter("expectedVersion", expectedVersion);
     const key = this.#key(id);
@@ -367,6 +718,7 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
     return withClient(this.#pool, true, async (client) => {
       const current = await this.#session(client, id, key, true);
       if (!current) throw new SessionNotFoundError(id);
+      await this.#guardLease(client, key, lease);
       if (current.version !== expectedVersion) {
         throw new VersionConflictError(expectedVersion, current.version);
       }
@@ -418,6 +770,7 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
           ],
         );
       }
+      if (lease) await this.#guardLease(client, key, lease);
       return { session: updated, checkpoint };
     });
   }
@@ -494,12 +847,22 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
     expectedCursor: number,
     events: readonly NewEvent[],
   ): Promise<readonly RuntimeEvent[]> {
+    return this.#append(id, expectedCursor, events);
+  }
+
+  async #append(
+    id: SessionId,
+    expectedCursor: number,
+    events: readonly NewEvent[],
+    lease?: ExecutionLease,
+  ): Promise<readonly RuntimeEvent[]> {
     counter("expectedCursor", expectedCursor);
     const key = this.#key(id);
     const appended = materialize(id, expectedCursor, events);
     return withClient(this.#pool, true, async (client) => {
       const current = await this.#session(client, id, key, true);
       if (!current) throw new SessionNotFoundError(id);
+      await this.#guardLease(client, key, lease);
       if (current.lastEventCursor !== expectedCursor) {
         throw new CursorConflictError(expectedCursor, current.lastEventCursor);
       }
@@ -514,6 +877,7 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
         await this.#insertEvents(client, key, appended);
         await this.#updateSession(client, key, updated);
       }
+      if (lease) await this.#guardLease(client, key, lease);
       return appended;
     });
   }
@@ -632,11 +996,15 @@ class PostgresRuntimeStore implements CheckpointRuntimeStore {
  */
 export async function createPostgresRuntimeStore(
   options: PostgresRuntimeStoreOptions,
-): Promise<CheckpointRuntimeStore> {
+): Promise<FencedRuntimeStore> {
   const { pool } = options;
   const scope = [opaque(options.tenantId), opaque(options.runtimeId)] as const;
   const expected = structuredClone(options.migrations);
-  const names = ["0001_runtime_records.sql", "0002_execution_metadata.sql"];
+  const names = [
+    "0001_runtime_records.sql",
+    "0002_execution_metadata.sql",
+    "0003_fenced_effects.sql",
+  ];
   if (
     expected.length !== names.length ||
     expected.some(

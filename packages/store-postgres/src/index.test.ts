@@ -29,6 +29,7 @@ const created: NewEvent<"session.created"> = {
 const migrations = [
   { version: 1, name: "0001_runtime_records.sql", checksum: "a".repeat(64) },
   { version: 2, name: "0002_execution_metadata.sql", checksum: "b".repeat(64) },
+  { version: 3, name: "0003_fenced_effects.sql", checksum: "c".repeat(64) },
 ];
 const ledger = migrations.map(({ version, name, checksum }) => ({
   version: String(version),
@@ -123,7 +124,7 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
   });
 
   it("locks CAS and rolls back a stale version without writes", async () => {
-    const fake = scripted(ledger, [], [{ ...row, version: "1" }], []);
+    const fake = scripted(ledger, [], [{ ...row, version: "1" }], [], []);
     const store = await createPostgresRuntimeStore(fake.options);
     const write = store.compareAndSetSession(
       session.id,
@@ -133,17 +134,19 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
     );
     await expect(write).rejects.toBeInstanceOf(VersionConflictError);
     expect(fake.calls[2].statement).toContain("FOR UPDATE");
-    expect(fake.calls[3].statement).toBe("ROLLBACK");
-    expect(fake.calls).toHaveLength(4);
+    expect(fake.calls[3].statement).toContain("remcod_runtime.leases");
+    expect(fake.calls[4].statement).toBe("ROLLBACK");
+    expect(fake.calls).toHaveLength(5);
   });
 
   it("locks append and rolls back a stale cursor without writes", async () => {
-    const fake = scripted(ledger, [], [row], []);
+    const fake = scripted(ledger, [], [row], [], []);
     const store = await createPostgresRuntimeStore(fake.options);
     const write = store.appendEvents(session.id, 0, []);
     await expect(write).rejects.toBeInstanceOf(CursorConflictError);
     expect(fake.calls[2].statement).toContain("FOR UPDATE");
-    expect(fake.calls[3].statement).toBe("ROLLBACK");
+    expect(fake.calls[3].statement).toContain("remcod_runtime.leases");
+    expect(fake.calls[4].statement).toBe("ROLLBACK");
   });
 
   it("rolls back a batch after a database write failure", async () => {
@@ -151,6 +154,7 @@ describe("PostgreSQL store driver boundary (scripted, not a database)", () => {
       ledger,
       [],
       [row],
+      [],
       [],
       new Error("sensitive driver detail"),
       [],
