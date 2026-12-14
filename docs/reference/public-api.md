@@ -161,8 +161,15 @@ accept only `status` and `updatedAt`. Idempotency identity is the exact
 claim. A rejected completion leaves the claim in flight.
 
 See [ADR-0009](../adr/0009-runtime-store-durability-contract.md) for the proposed
-durability contract and the reusable baseline store conformance suite. Durable
-checkpoints, leases, fencing, and restart recovery are not implemented yet.
+durability contract and the reusable baseline store conformance suite.
+
+The stacked Phase 2 packages add a PostgreSQL store and inspection-only
+checkpoints. See the [PostgreSQL storage guide](../../packages/store-postgres/README.md)
+for `CheckpointRuntimeStore`, `readCheckpointTail` and
+`restoreCheckpointInspection`. The latter reads a fixed committed prefix,
+reduces turn/step state and reports observed tail usage without executing any
+provider or tool. Executable restart continuation, leases and fencing are not
+implemented by this API.
 
 ## NDJSON and HTTP transport
 

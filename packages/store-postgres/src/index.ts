@@ -9,6 +9,12 @@ import {
   type SessionId,
 } from "@remcod/protocol";
 import {
+  CheckpointBudgetSchema,
+  CheckpointDraftSchema,
+  CheckpointRecordSchema,
+  CheckpointRevisionsSchema,
+  RuntimeCheckpointSchema,
+  assertCheckpointCompatibility,
   CursorConflictError,
   IdempotencyStateError,
   SessionAlreadyExistsError,
@@ -17,7 +23,11 @@ import {
   type EventPage,
   type EventQuery,
   type IdempotencyClaim,
-  type RuntimeStore,
+  type CheckpointDraft,
+  type CheckpointQuery,
+  type CheckpointRuntimeStore,
+  type CheckpointWrite,
+  type RuntimeCheckpoint,
   type SessionUpdate,
 } from "@remcod/runtime";
 
@@ -180,7 +190,7 @@ const sessionColumns =
   "version::text AS version, last_event_cursor::text AS last_event_cursor, " +
   "created_at, updated_at";
 
-class PostgresRuntimeStore implements RuntimeStore {
+class PostgresRuntimeStore implements CheckpointRuntimeStore {
   readonly #pool: PostgresPool;
   readonly #scope: readonly [string, string];
 
@@ -305,6 +315,44 @@ class PostgresRuntimeStore implements RuntimeStore {
     update: SessionUpdate,
     events: readonly NewEvent[],
   ): Promise<Session> {
+    const result = await this.#commitSession(
+      id,
+      expectedVersion,
+      update,
+      events,
+    );
+    return result.session;
+  }
+
+  async compareAndSetSessionWithCheckpoint(
+    input: CheckpointWrite,
+  ): Promise<RuntimeCheckpoint> {
+    const checkpoint = CheckpointDraftSchema.parse(input.checkpoint);
+    counter("expectedCursor", input.expectedCursor);
+    if (input.events.length === 0) {
+      throw new TypeError("Checkpoint requires a new committed event");
+    }
+    const result = await this.#commitSession(
+      input.sessionId,
+      input.expectedVersion,
+      input.update,
+      input.events,
+      { expectedCursor: input.expectedCursor, checkpoint },
+    );
+    if (!result.checkpoint) return invalidRecord();
+    return result.checkpoint;
+  }
+
+  async #commitSession(
+    id: SessionId,
+    expectedVersion: number,
+    update: SessionUpdate,
+    events: readonly NewEvent[],
+    publication?: {
+      readonly expectedCursor: number;
+      readonly checkpoint: CheckpointDraft;
+    },
+  ): Promise<{ session: Session; checkpoint: RuntimeCheckpoint | null }> {
     counter("expectedVersion", expectedVersion);
     const key = this.#key(id);
     const change = structuredClone(update);
@@ -322,6 +370,15 @@ class PostgresRuntimeStore implements RuntimeStore {
       if (current.version !== expectedVersion) {
         throw new VersionConflictError(expectedVersion, current.version);
       }
+      if (
+        publication &&
+        current.lastEventCursor !== publication.expectedCursor
+      ) {
+        throw new CursorConflictError(
+          publication.expectedCursor,
+          current.lastEventCursor,
+        );
+      }
       const appended = materialize(id, current.lastEventCursor, batch);
       const updated = SessionSchema.parse({
         ...current,
@@ -333,9 +390,102 @@ class PostgresRuntimeStore implements RuntimeStore {
           current.lastEventCursor + appended.length,
         ),
       });
+      const checkpoint = publication
+        ? RuntimeCheckpointSchema.parse({
+            ...publication.checkpoint,
+            session: updated,
+          })
+        : null;
       await this.#insertEvents(client, key, appended);
       await this.#updateSession(client, key, updated);
-      return updated;
+      if (checkpoint) {
+        const { budgetState, ...record } = checkpoint;
+        await query(
+          client,
+          "INSERT INTO remcod_runtime.checkpoints " +
+            "(tenant_id, runtime_id, session_id, session_version, event_cursor, " +
+            "agent_revision, config_revision, continuation, budget_state) VALUES " +
+            "(decode($1, 'hex'), decode($2, 'hex'), decode($3, 'hex'), " +
+            "$4, $5, decode($6, 'hex'), decode($7, 'hex'), $8::json, $9::json)",
+          [
+            ...key,
+            updated.version,
+            updated.lastEventCursor,
+            opaque(checkpoint.revisions.agentRevision),
+            opaque(checkpoint.revisions.configRevision),
+            JSON.stringify(record),
+            JSON.stringify(budgetState),
+          ],
+        );
+      }
+      return { session: updated, checkpoint };
+    });
+  }
+
+  async readLatestCheckpoint(
+    input: CheckpointQuery,
+  ): Promise<RuntimeCheckpoint | null> {
+    const key = this.#key(input.sessionId);
+    const expected = CheckpointRevisionsSchema.parse(input.revisions);
+    const sessionId = input.sessionId;
+    return withClient(this.#pool, false, async (client) => {
+      const rows = await query(
+        client,
+        "SELECT c.session_version::text AS checkpoint_version, " +
+          "c.event_cursor::text AS checkpoint_cursor, " +
+          "encode(c.agent_revision, 'hex') AS agent_revision, " +
+          "encode(c.config_revision, 'hex') AS config_revision, " +
+          "c.continuation::text AS continuation, c.budget_state::text AS budget_state, " +
+          "s.version::text AS live_version, s.last_event_cursor::text AS live_cursor, " +
+          "encode(s.agent_id, 'hex') AS live_agent_id, s.created_at AS live_created_at " +
+          "FROM remcod_runtime.checkpoints c JOIN remcod_runtime.sessions s " +
+          "USING (tenant_id, runtime_id, session_id) WHERE " +
+          sessionKey +
+          " ORDER BY c.event_cursor DESC, c.session_version DESC LIMIT 1",
+        key,
+      );
+      if (rows.length === 0) return null;
+      if (rows.length !== 1) return invalidRecord();
+      const row = rows[0];
+      let checkpoint: RuntimeCheckpoint;
+      try {
+        if (
+          typeof row.continuation !== "string" ||
+          typeof row.budget_state !== "string"
+        ) {
+          return invalidRecord();
+        }
+        const record = CheckpointRecordSchema.parse(
+          JSON.parse(row.continuation),
+        );
+        const budgetState = CheckpointBudgetSchema.parse(
+          JSON.parse(row.budget_state),
+        );
+        checkpoint = RuntimeCheckpointSchema.parse({ ...record, budgetState });
+        if (
+          checkpoint.session.id !== sessionId ||
+          checkpoint.session.agentId !== fromOpaque(row.live_agent_id) ||
+          checkpoint.session.createdAt !== row.live_created_at ||
+          checkpoint.session.version !== readCounter(row.checkpoint_version) ||
+          checkpoint.session.lastEventCursor !==
+            readCounter(row.checkpoint_cursor) ||
+          checkpoint.session.version > readCounter(row.live_version) ||
+          checkpoint.session.lastEventCursor > readCounter(row.live_cursor) ||
+          checkpoint.revisions.agentRevision !==
+            fromOpaque(row.agent_revision) ||
+          checkpoint.revisions.configRevision !==
+            fromOpaque(row.config_revision)
+        ) {
+          return invalidRecord();
+        }
+      } catch {
+        return invalidRecord();
+      }
+      assertCheckpointCompatibility(checkpoint, {
+        sessionId,
+        revisions: expected,
+      });
+      return checkpoint;
     });
   }
 
@@ -482,7 +632,7 @@ class PostgresRuntimeStore implements RuntimeStore {
  */
 export async function createPostgresRuntimeStore(
   options: PostgresRuntimeStoreOptions,
-): Promise<RuntimeStore> {
+): Promise<CheckpointRuntimeStore> {
   const { pool } = options;
   const scope = [opaque(options.tenantId), opaque(options.runtimeId)] as const;
   const expected = structuredClone(options.migrations);
