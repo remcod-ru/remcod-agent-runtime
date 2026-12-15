@@ -54,8 +54,46 @@
           <div><span>События</span><strong id="event-count">0</strong></div>
         </div>
       </section>
+      <section class="panel inspection">
+        <div class="section-head">
+          <h2>Инспектор исполнения</h2>
+          <button id="export-inspection" disabled>Метаданные JSON</button>
+        </div>
+        <p id="trace-integrity" class="muted" role="status">Нет событий</p>
+        <div class="inspection-metrics">
+          <div><span>Шаги</span><strong id="trace-steps">0</strong></div>
+          <div><span>Модель</span><strong id="trace-models">0</strong></div>
+          <div><span>Инструменты</span><strong id="trace-tools">0</strong></div>
+          <div><span>События ошибок</span><strong id="trace-errors">0</strong></div>
+        </div>
+        <div class="inspection-meta">
+          <span>Интервал журнала: <strong id="trace-duration">—</strong></span>
+          <span>Наблюдаемые токены: <strong id="trace-usage">0 / 0</strong></span>
+        </div>
+        <p id="trace-empty" class="muted">Шаги появятся по мере выполнения.</p>
+        <ol id="trace-timeline" class="trace-timeline"></ol>
+      </section>
       <section class="panel trace">
-        <div class="section-head"><h2>Журнал исполнения</h2><button id="export" disabled>Экспорт JSON</button></div>
+        <div class="section-head"><h2>Журнал исполнения</h2><button id="export" disabled title="Может содержать входные данные и результаты">Исходный JSON</button></div>
+        <div class="trace-filters">
+          <div><label for="event-filter">Тип события</label>
+            <select id="event-filter">
+              <option value="all">Все события</option>
+              <option value="model">Модель</option>
+              <option value="tools">Инструменты</option>
+              <option value="lifecycle">Состояние</option>
+              <option value="interaction">Взаимодействие</option>
+              <option value="errors">Ошибки</option>
+            </select>
+          </div>
+          <div><label for="event-search">Поиск по типу и имени</label>
+            <input id="event-search" type="search" placeholder="Например, tool.completed">
+          </div>
+        </div>
+        <div class="trace-options">
+          <label class="payload-toggle"><input id="raw-payloads" type="checkbox"> Показать исходные данные</label>
+          <span id="event-visible" class="muted">0 из 0</span>
+        </div>
         <p class="muted">Реальные события протокола: модель, вызовы инструментов, состояние, результаты.</p>
         <button id="export-eve" disabled title="Только завершённые синтетические демо">Экспорт тестового потока Eve</button>
         <ol id="events"></ol>
