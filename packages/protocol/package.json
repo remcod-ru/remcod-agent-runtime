@@ -2,9 +2,16 @@
   "name": "@remcod/protocol",
   "version": "0.0.0",
   "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/remcod-ru/remcod-agent-runtime.git",
+    "directory": "packages/protocol"
+  },
   "files": [
     "dist/**/*.js",
-    "dist/**/*.d.ts"
+    "dist/**/*.d.ts",
+    "NOTICE"
   ],
   "type": "module",
   "exports": {

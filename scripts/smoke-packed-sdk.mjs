@@ -58,8 +58,16 @@ try {
   const migrations = loadMigrations();
   const storeName = "@remcod/store-postgres";
   for (const { name, version, filename, files } of packed) {
+    assert.match(name, /^@remcod\/[a-z0-9-]+$/);
     const paths = new Set(files.map((entry) => entry.path));
-    for (const required of ["dist/index.js", "dist/index.d.ts"]) {
+    for (const required of [
+      "dist/index.js",
+      "dist/index.d.ts",
+      "LICENSE",
+      "NOTICE",
+      "README.md",
+      "package.json",
+    ]) {
       assert.ok(paths.has(required), `${name} tarball missing ${required}`);
     }
     for (const file of paths) {
@@ -71,7 +79,7 @@ try {
       }
       assert.match(
         file,
-        /^(?:LICENSE|README\.md|package\.json|dist\/(?:[\w-]+\/)*[\w-]+\.(?:js|d\.ts))$/,
+        /^(?:LICENSE|NOTICE|README\.md|package\.json|dist\/(?:[\w-]+\/)*[\w-]+\.(?:js|d\.ts))$/,
         `Unexpected file in ${name}: ${file}`,
       );
     }
@@ -155,8 +163,42 @@ try {
     }), { code: "POSTGRES_SCHEMA_INCOMPATIBLE" });
     `,
   ]);
+  // Do not expose transitive packages to the quickstart or store probes above.
+  // Inspect the installed artifacts, not just the source workspace or file list.
+  await install(
+    Object.fromEntries(packed.map(({ name, version }) => [name, version])),
+  );
+  const project = JSON.parse(
+    await readFile(path.join(root, "package.json"), "utf8"),
+  );
+  for (const { name, version } of packed) {
+    const installed = path.join(consumer, "node_modules", name);
+    const source = "packages/" + name.slice("@remcod/".length);
+    const manifest = JSON.parse(
+      await readFile(path.join(installed, "package.json"), "utf8"),
+    );
+    assert.equal(manifest.name, name);
+    assert.equal(manifest.version, version);
+    assert.equal(manifest.private, true, name + " is not private");
+    assert.equal(manifest.license, project.license, name + " license mismatch");
+    assert.deepEqual(
+      manifest.repository,
+      { ...project.repository, directory: source },
+      name + " repository mismatch",
+    );
+    for (const file of ["LICENSE", "NOTICE", "README.md"]) {
+      const expected = await readFile(
+        path.join(root, file === "README.md" ? source : "", file),
+      );
+      const actual = await readFile(path.join(installed, file));
+      assert.ok(
+        actual.equals(expected),
+        name + " differs from source: " + file,
+      );
+    }
+  }
   console.log(
-    `packed SDK smoke passed (${packed.length} tarballs, external tool result 42, ${migrations.length} verified migrations)`,
+    `packed SDK smoke passed (${packed.length} tarballs with metadata and notices, external tool result 42, ${migrations.length} verified migrations)`,
   );
 } finally {
   await rm(consumer, { recursive: true, force: true });

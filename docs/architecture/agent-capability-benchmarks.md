@@ -51,6 +51,12 @@ current versions and threat models before adopting third-party implementation.
 пустом манифесте до подключения к БД. Архивы не публикуются, пакеты остаются
 приватными.
 
+Отдельный шаг после этих двух сценариев устанавливает все проверяемые архивы.
+Для каждого пакета сверяем имя, версию, флаг `private`, лицензию и каталог
+репозитория, а также содержимое `LICENSE`, `NOTICE` и README. При изменении
+корневого `NOTICE` обновить его копии в каталогах пакетов. Проверка сверяет
+файлы с исходниками, но не заменяет проверку лицензий и авторства перед релизом.
+
 Не ждать публикации для всей задачи #76:
 
 1. **До #71** на точном RC после #72–75 проверить создание плагина через
@@ -64,6 +70,10 @@ Run `pnpm build && pnpm smoke:packed-sdk` to compile and run the basic
 read-only tool example outside the workspace using private local tarballs.
 It then installs the optional PostgreSQL adapter, compares its SQL migrations
 to the source set and checks rejection of an empty manifest without a database.
+Only then does a separate install expose all packages for comparison of
+name, version, private flag, license, repository directory and exact
+LICENSE, NOTICE and README contents. Keep package NOTICE copies in sync
+with the root NOTICE. This checks consistency, not legal clearance.
 No registry or API key is needed after frozen install. This is a prerequisite,
 not plugin conformance. Run the independent #76 plugin scenario on the exact RC
 **before** #71 publishes. Only the public registry install, contents and hash
