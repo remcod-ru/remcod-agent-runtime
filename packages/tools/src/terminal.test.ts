@@ -177,6 +177,13 @@ describe("privileged terminal capability", () => {
     const invocation = f.start.mock.calls[0]![0];
     expect(invocation).toMatchObject({
       workspaceId: ROOT,
+      execution: {
+        sessionId: "session",
+        turnId: "turn",
+        stepId: "step",
+        toolCallId: "call",
+        idempotencyKey: "fixture:call",
+      },
       commandId: "status",
       executable: "/usr/bin/git",
       argv,
@@ -194,6 +201,7 @@ describe("privileged terminal capability", () => {
       "PATH",
     ]);
     expect(Object.isFrozen(invocation.argv)).toBe(true);
+    expect(Object.isFrozen(invocation.execution)).toBe(true);
     expect(f.authorize).toHaveBeenCalledWith(
       expect.objectContaining({
         workspaceId: ROOT,
@@ -410,6 +418,49 @@ describe("privileged terminal capability", () => {
       expect(f.start).toHaveBeenCalledTimes(1);
       if (stage === "close") expect(f.stop).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("observes a rejecting close Promise even when the driver handle is malformed", async () => {
+    for (const shape of ["missing-terminate", "throwing-terminate-getter"]) {
+      const f = fixture();
+      f.start.mockImplementationOnce(() => {
+        const closed = Promise.reject(
+          new Error("synthetic private diagnostic"),
+        );
+        return (shape === "missing-terminate"
+          ? { closed }
+          : {
+              closed,
+              get terminate() {
+                throw new Error("malformed fixture");
+              },
+            }) as unknown as ReturnType<typeof f.start>;
+      });
+      await expect(f.tool.execute(f.input, context())).rejects.toMatchObject({
+        code: "TERMINAL_LAUNCH_UNCONFIRMED",
+      });
+      await expect(f.tool.execute(f.input, context())).rejects.toMatchObject({
+        code: "TERMINAL_BUSY",
+      });
+      expect(f.start).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("requests termination when the close accessor itself is malformed", async () => {
+    const f = fixture();
+    f.start.mockImplementationOnce(() => ({
+      terminate: f.stop,
+      get closed(): Promise<TerminalExit> {
+        throw new Error("malformed close");
+      },
+    }));
+    await expect(f.tool.execute(f.input, context())).rejects.toMatchObject({
+      code: "TERMINAL_LAUNCH_UNCONFIRMED",
+    });
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    await expect(f.tool.execute(f.input, context())).rejects.toMatchObject({
+      code: "TERMINAL_BUSY",
+    });
   });
 
   it("requests termination on malformed output or an impossible close record", async () => {

@@ -48,8 +48,18 @@ export interface TerminalCommandRule {
   readonly allowedArgv: readonly (readonly string[])[];
 }
 
+/** Opaque host-side execution correlation; never pass this into child env/argv. */
+export interface TerminalExecutionIdentity {
+  readonly sessionId: ToolExecutionContext["sessionId"];
+  readonly turnId: ToolExecutionContext["turnId"];
+  readonly stepId: ToolExecutionContext["stepId"];
+  readonly toolCallId: ToolExecutionContext["toolCallId"];
+  readonly idempotencyKey: string;
+}
+
 export interface TerminalInvocation {
   readonly workspaceId: string;
+  readonly execution: TerminalExecutionIdentity;
   readonly commandId: string;
   readonly executable: string;
   readonly argv: readonly string[];
@@ -94,16 +104,11 @@ export interface IsolatedTerminalProcess {
   terminate(): void | Promise<void>;
 }
 
-export interface TerminalAuthorizationRequest {
+export interface TerminalAuthorizationRequest extends TerminalExecutionIdentity {
   readonly workspaceId: string;
   readonly commandId: string;
   readonly executable: string;
   readonly argv: readonly string[];
-  readonly sessionId: ToolExecutionContext["sessionId"];
-  readonly turnId: ToolExecutionContext["turnId"];
-  readonly stepId: ToolExecutionContext["stepId"];
-  readonly toolCallId: ToolExecutionContext["toolCallId"];
-  readonly idempotencyKey: string;
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
 }
@@ -330,18 +335,33 @@ async function supervise(
     let pendingClosure: Promise<TerminalExit>;
     try {
       const process = start(operation, output);
+      // A malformed JS driver might return a rejected Promise instead of a
+      // synchronous handle. Observe it, but never accept it as launch evidence.
+      void Promise.resolve(process).catch(() => undefined);
+
+      let observedClosure: Promise<TerminalExit> | undefined;
+      try {
+        const closure = process?.closed;
+        if (closure) {
+          const observed = Promise.resolve(closure);
+          // Observe the closure immediately, even if the remaining handle
+          // validation fails. A malformed driver must not crash the runtime
+          // with an unhandled rejection or release this latched capability.
+          void observed.catch(() => undefined);
+          if (typeof closure.then === "function") observedClosure = observed;
+        }
+      } catch {
+        // A bad closure accessor does not prevent requesting termination if
+        // the independently supplied termination handle is still usable.
+      }
       const terminateMethod = process?.terminate;
       if (typeof terminateMethod === "function") {
         terminate = terminateMethod.bind(process);
       }
-      const closure = process?.closed;
-      if (!terminate || !closure || typeof closure.then !== "function") {
-        // If a nonconforming JavaScript driver accidentally returned a
-        // rejected Promise, contain that rejection without accepting it.
-        void Promise.resolve(process).catch(() => undefined);
+      if (!terminate || !observedClosure) {
         throw new Error("Missing driver handle");
       }
-      pendingClosure = closure;
+      pendingClosure = observedClosure;
     } catch {
       requestStop("invalid_output");
       terminateOnce();
@@ -483,16 +503,19 @@ export function createTerminalTool(config: TerminalToolConfig) {
       }
       if (active) throw new TerminalToolError("TERMINAL_BUSY");
       const argv = Object.freeze([...input.argv]);
-      const authorization = Object.freeze({
-        workspaceId,
-        commandId: command.id,
-        executable: command.executable,
-        argv,
+      const execution = Object.freeze({
         sessionId: context.sessionId,
         turnId: context.turnId,
         stepId: context.stepId,
         toolCallId: context.toolCallId,
         idempotencyKey: context.idempotencyKey,
+      });
+      const authorization = Object.freeze({
+        workspaceId,
+        commandId: command.id,
+        executable: command.executable,
+        argv,
+        ...execution,
         timeoutMs,
         maxOutputBytes,
       });
@@ -514,6 +537,7 @@ export function createTerminalTool(config: TerminalToolConfig) {
         start,
         Object.freeze({
           workspaceId,
+          execution,
           commandId: command.id,
           executable: command.executable,
           argv,

@@ -251,6 +251,7 @@ export type {
   TerminalCommandRule,
   TerminalInvocation,
   TerminalExit,
+  TerminalExecutionIdentity,
   TerminalOutputSink,
   TerminalResult,
   TerminalToolConfig,

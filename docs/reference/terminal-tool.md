@@ -95,11 +95,18 @@ gate cannot prove identity or approval, and does not replace the runtime gateway
 ## Lifecycle and output
 
 The trusted driver supplies `start(invocation, output)`, returning a synchronous
-process handle. Its `closed` Promise must resolve only when the isolated job,
-including descendants, has terminated and streams are closed. Its idempotent
+process handle. Its immutable `invocation.execution` carries the same opaque
+session/turn/step/tool-call and idempotency identity approved by the policy.
+These fields are for driver-side job correlation, not child env/argv or
+authorization tokens. They do not by themselves guarantee deduplication,
+distributed fencing, or exactly-once execution.
+
+The handle's `closed` Promise must resolve only when the isolated job, including
+descendants, has terminated and streams are closed. Its idempotent
 `terminate()` starts termination of the entire job. Errors or malformed close
-records do not establish termination. The supervisor never automatically retries
-a command or treats a kill request as closure.
+records do not establish termination. Even a malformed handle's rejected
+closure Promise is observed without treating it as valid closure. The supervisor
+never automatically retries a command or treats a kill request as closure.
 
 - A separate 30s default process deadline (maximum 120s) and one combined
   64KiB default stdout/stderr byte cap (maximum 1MiB) apply. Output crossing the
