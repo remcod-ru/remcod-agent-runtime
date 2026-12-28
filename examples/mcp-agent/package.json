@@ -1,0 +1,16 @@
+{
+  "name": "@remcod/example-mcp-agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/run.js",
+    "test": "vitest run src",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@remcod/mcp": "workspace:*",
+    "@remcod/sdk": "workspace:*"
+  }
+}
