@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { renameSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  readdirSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import {
   mkdtemp,
   mkdir,
@@ -341,6 +347,64 @@ describe("workspace coding tools", () => {
     ).rejects.toMatchObject({ code: "WORKSPACE_CONFLICT" });
     expect(await readFile(targetPath, "utf8")).toBe("external edit");
   });
+
+  it.each([
+    ["create", "content"],
+    ["create", "symlink"],
+    ["replace", "content"],
+    ["replace", "symlink"],
+  ])(
+    "rejects %s when staged %s changes during commit authorization",
+    async (kind, substitution) => {
+      let sourceRoot, external, tempPath;
+      const { parent, root, call } = await fixture({
+        authorize: (request) => {
+          if (request.phase === "commit") {
+            const stage = readdirSync(join(sourceRoot, "src")).find((name) =>
+              name.startsWith(".remcod-workspace-tmp-"),
+            );
+            tempPath = join(sourceRoot, "src", stage);
+            if (substitution === "content") {
+              writeFileSync(tempPath, "NOT approved");
+            } else {
+              unlinkSync(tempPath);
+              symlinkSync(external, tempPath);
+            }
+          }
+          return true;
+        },
+      });
+      sourceRoot = root;
+      external = join(parent, "external.txt");
+      const target = kind === "create" ? "src/new.txt" : "src/app.ts";
+      await expect(
+        call("workspace_write", {
+          path: target,
+          expectedSha256:
+            kind === "create" ? null : hash("alpha\nbeta alpha\n"),
+          content: "approved",
+        }),
+      ).rejects.toMatchObject({ retryable: false });
+      if (kind === "create") {
+        await expect(
+          readFile(join(root, target), "utf8"),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(await readFile(join(root, target), "utf8")).toBe(
+          "alpha\nbeta alpha\n",
+        );
+      }
+      expect(await readFile(external, "utf8")).toBe("external");
+      if (substitution === "content") {
+        await expect(readFile(tempPath, "utf8")).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } else {
+        // The untrusted replacement isn't our staged inode; never delete it.
+        expect(await readFile(tempPath, "utf8")).toBe("external");
+      }
+    },
+  );
 
   it("preserves byte revision for BOM and CRLF, and requires write grants to narrow read grants", async () => {
     const { root, call } = await fixture();

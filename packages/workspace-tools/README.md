@@ -46,7 +46,10 @@ identity, revoked authorization or unsupported operation.
 
 Changes are single-file only, stage into the same directory, synchronize staged
 file data, then publish by atomic rename (replace) or exclusive hardlink
-(create). The staged file is removed after completion or ordinary failure.
+(create). The staged descriptor, pathname identity, metadata and exact bytes are
+reverified after the commit policy callback. Cleanup removes only the owned
+staged inode after completion or ordinary failure; it never deletes a replaced
+untrusted pathname.
 Parent directories must exist. No delete, chmod tool, rename tool, recursive
 write or binary edit. Existing normal mode bits are preserved; new files begin 0600. A missing/stale/ambiguous patch never publishes a partial target. A
 process-shared, per-root mutation gate rejects overlapping writes as busy;

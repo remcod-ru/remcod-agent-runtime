@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   constants,
+  fstatSync,
   linkSync,
   lstatSync,
   readlinkSync,
+  readSync,
   renameSync,
+  unlinkSync,
 } from "node:fs";
-import { lstat, open, opendir, realpath, unlink } from "node:fs/promises";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { TextDecoder } from "node:util";
@@ -322,6 +325,63 @@ async function walk(directory, relative, rootStats, signal, state, visit) {
   }
 }
 
+function unchangedFile(left, right) {
+  return (
+    identity(left, right) &&
+    left.size === right.size &&
+    left.mode === right.mode &&
+    left.nlink === right.nlink &&
+    left.ctimeNs === right.ctimeNs &&
+    left.mtimeNs === right.mtimeNs
+  );
+}
+
+// The descriptor stays open until publication. Authority binds to the exact
+// bytes staged before the policy callback, not just the temporary pathname.
+function verifyStage(handle, temporary, sealed, expected, rootStats) {
+  const descriptorStats = fstatSync(handle.fd, { bigint: true });
+  const pathStats = lstatSync(temporary, { bigint: true });
+  assertFile(descriptorStats, rootStats);
+  assertFile(pathStats, rootStats);
+  if (
+    !unchangedFile(descriptorStats, sealed) ||
+    !unchangedFile(pathStats, sealed)
+  )
+    fail("WORKSPACE_CONFLICT");
+  const actual = Buffer.alloc(expected.length + 1);
+  let length = 0;
+  while (length < actual.length) {
+    const count = readSync(
+      handle.fd,
+      actual,
+      length,
+      actual.length - length,
+      length,
+    );
+    if (!count) break;
+    length += count;
+  }
+  if (
+    length !== expected.length ||
+    !expected.equals(actual.subarray(0, length)) ||
+    !unchangedFile(fstatSync(handle.fd, { bigint: true }), sealed)
+  )
+    fail("WORKSPACE_CONFLICT");
+}
+
+function cleanupOwnedStage(handle, temporary) {
+  let current;
+  try {
+    current = lstatSync(temporary, { bigint: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  // An attacker may have replaced our name. Never delete an unrelated inode.
+  if (identity(current, fstatSync(handle.fd, { bigint: true })))
+    unlinkSync(temporary);
+}
+
 function assertExpected(snapshot, expected) {
   if ((snapshot?.sha256 ?? null) !== expected) fail("WORKSPACE_CONFLICT");
 }
@@ -533,25 +593,23 @@ export async function createWorkspaceTools(options) {
           const nextSha = digest(buffer);
           const temporary = anchored(directory, TEMP_PREFIX + randomUUID());
           const destination = anchored(directory, name);
-          let staged = false;
+          let stageHandle;
+          let publishedByRename = false;
           try {
-            const handle = await open(
+            stageHandle = await open(
               temporary,
-              constants.O_WRONLY |
+              constants.O_RDWR |
                 constants.O_CREAT |
                 constants.O_EXCL |
                 constants.O_NOFOLLOW,
               0o600,
             );
-            staged = true;
-            try {
-              signal.throwIfAborted();
-              await handle.writeFile(buffer);
-              if (previous !== null) await handle.chmod(previous.mode);
-              await handle.sync();
-            } finally {
-              await handle.close();
-            }
+            signal.throwIfAborted();
+            await stageHandle.writeFile(buffer);
+            if (previous !== null) await stageHandle.chmod(previous.mode);
+            await stageHandle.sync();
+            const sealed = await stageHandle.stat({ bigint: true });
+            assertFile(sealed, rootStats);
             // Recheck target revision immediately before the single atomic commit.
             const confirmed = await fileSnapshot(
               directory,
@@ -571,22 +629,18 @@ export async function createWorkspaceTools(options) {
             const expectedParent = path.join(root, path.posix.dirname(target));
             if (readlinkSync(anchored(directory)) !== expectedParent)
               fail("WORKSPACE_CONFLICT");
+            verifyStage(stageHandle, temporary, sealed, buffer, rootStats);
             if (confirmed === null) {
               // link is atomic and refuses to replace an unexpected existing target.
               linkSync(temporary, destination);
             } else {
               const latest = lstatSync(destination, { bigint: true });
               assertFile(latest, rootStats);
-              if (
-                !identity(latest, confirmed.stats) ||
-                latest.size !== confirmed.stats.size ||
-                latest.ctimeNs !== confirmed.stats.ctimeNs ||
-                latest.mtimeNs !== confirmed.stats.mtimeNs
-              ) {
+              if (!unchangedFile(latest, confirmed.stats)) {
                 fail("WORKSPACE_CONFLICT");
               }
               renameSync(temporary, destination);
-              staged = false;
+              publishedByRename = true;
             }
             return {
               path: target,
@@ -595,7 +649,14 @@ export async function createWorkspaceTools(options) {
               created: previous === null,
             };
           } finally {
-            if (staged) await unlink(temporary);
+            if (stageHandle) {
+              try {
+                if (!publishedByRename)
+                  cleanupOwnedStage(stageHandle, temporary);
+              } finally {
+                await stageHandle.close();
+              }
+            }
           }
         },
       );
