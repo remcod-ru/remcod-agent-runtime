@@ -47,6 +47,19 @@ authorize real provider traffic; tests exercise an injected mock.
 | Automatic fallback                                   | Not implemented                                                                            |
 | Model catalog/discovery and live provider acceptance | Not implemented                                                                            |
 
+Structured output accepts a deliberately limited schema subset: explicit basic
+types, closed objects with declared properties, homogeneous arrays (optional
+minItems of 0 or 1), primitive enums/constants and type lists, bounded anyOf alternatives,
+title/description annotations. Unsupported constraints and references are
+rejected before credential lookup; the adapter does not weaken the requested
+schema. The recognized JSON Schema 2020-12 root dialect annotation is omitted
+from the wire shape. This is intentionally narrower than the provider's full
+schema capabilities; model selection and actual schema compilation remain
+operator/live acceptance gates.
+
+The response is decoded using the same schema-mode and tool-budget snapshot as
+the transmitted request even if a caller mutates its request during I/O.
+
 The portable response contains either text/JSON or tool calls. Incidental text
 before tool use does not survive in the portable history. Tool error envelopes
 remain results as JSON text; they are not inferred to be vendor `is_error`
@@ -88,4 +101,5 @@ API references:
 
 - [Messages API](https://platform.claude.com/docs/en/api/messages/create)
 - [Tool calls and results](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)
+- [Raw structured output schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules)
 - [API errors](https://platform.claude.com/docs/en/api/errors)

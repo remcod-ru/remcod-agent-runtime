@@ -272,6 +272,120 @@ function encodeHistory(
   return { system, wire, historyIds };
 }
 
+// Deliberately conservative native JSON-output subset. Do not silently relax
+// constraints or accept a remote/recursive reference: the portable contract
+// carries the original schema, and the runtime is the semantic validator.
+function structuredSchema(schema: unknown): JsonValue {
+  if (!isRecord(schema) || !isBoundedJson(schema)) fail("configuration");
+  const primitive = (value: unknown) =>
+    value === null ||
+    typeof value === "boolean" ||
+    typeof value === "number" ||
+    typeof value === "string";
+
+  const scalarType = (type: unknown): boolean =>
+    typeof type === "string" &&
+    ["string", "number", "integer", "boolean", "null"].includes(type);
+
+  function visit(node: unknown, root = false): JsonValue {
+    if (!isRecord(node)) fail("configuration");
+    const allowed = new Set(["title", "description"]);
+    for (const key of ["title", "description"]) {
+      if (Object.hasOwn(node, key) && typeof node[key] !== "string")
+        fail("configuration");
+    }
+    if (root && Object.hasOwn(node, "$schema")) {
+      if (node.$schema !== "https://json-schema.org/draft/2020-12/schema")
+        fail("configuration");
+      allowed.add("$schema");
+    }
+    let children: Readonly<Record<string, JsonValue>> = {};
+    if (Object.hasOwn(node, "anyOf")) {
+      allowed.add("anyOf");
+      if (
+        !Array.isArray(node.anyOf) ||
+        node.anyOf.length < 1 ||
+        node.anyOf.length > 16
+      )
+        fail("configuration");
+      children = { anyOf: node.anyOf.map((part) => visit(part)) };
+    } else {
+      allowed.add("type");
+      allowed.add("const");
+      allowed.add("enum");
+      if (Object.hasOwn(node, "const") && !primitive(node.const))
+        fail("configuration");
+      if (
+        Object.hasOwn(node, "enum") &&
+        (!Array.isArray(node.enum) ||
+          node.enum.length < 1 ||
+          !node.enum.every(primitive))
+      )
+        fail("configuration");
+      if (node.type === "object") {
+        allowed.add("properties");
+        allowed.add("required");
+        allowed.add("additionalProperties");
+        if (
+          node.additionalProperties !== false ||
+          (node.properties !== undefined && !isRecord(node.properties))
+        )
+          fail("configuration");
+        const properties = node.properties ?? {};
+        if (
+          node.required !== undefined &&
+          (!Array.isArray(node.required) ||
+            !node.required.every(
+              (name) =>
+                typeof name === "string" && Object.hasOwn(properties, name),
+            ) ||
+            new Set(node.required).size !== node.required.length)
+        )
+          fail("configuration");
+        children = {
+          properties: Object.fromEntries(
+            Object.entries(properties).map(([name, child]) => [
+              name,
+              visit(child),
+            ]),
+          ),
+        };
+      } else if (node.type === "array") {
+        allowed.add("items");
+        allowed.add("minItems");
+        if (
+          node.minItems !== undefined &&
+          node.minItems !== 0 &&
+          node.minItems !== 1
+        )
+          fail("configuration");
+        children = { items: visit(node.items) };
+      } else if (
+        !scalarType(node.type) &&
+        !(
+          Array.isArray(node.type) &&
+          node.type.length > 0 &&
+          node.type.length <= 5 &&
+          node.type.every(scalarType) &&
+          new Set(node.type).size === node.type.length
+        )
+      ) {
+        fail("configuration");
+      }
+    }
+    if (Object.keys(node).some((key) => !allowed.has(key)))
+      fail("configuration");
+    // Discard only the recognized root dialect annotation, not constraints.
+    return {
+      ...Object.fromEntries(
+        Object.entries(node).filter(([key]) => key !== "$schema"),
+      ),
+      ...children,
+    } as JsonValue;
+  }
+  return visit(schema, true);
+}
+
 function encodeRequest(request: ModelRequest, limit: number) {
   if (typeof request.model !== "string" || !request.model.trim())
     fail("configuration");
@@ -289,6 +403,7 @@ function encodeRequest(request: ModelRequest, limit: number) {
   const names = new Set<string>();
   const tools = request.tools.map((tool) => {
     if (
+      typeof tool.name !== "string" ||
       !toolName.test(tool.name) ||
       names.has(tool.name) ||
       typeof tool.description !== "string" ||
@@ -305,11 +420,11 @@ function encodeRequest(request: ModelRequest, limit: number) {
     };
   });
   const { system, wire, historyIds } = encodeHistory(request.messages, names);
-  if (
-    request.outputSchema !== undefined &&
-    (!isRecord(request.outputSchema) || !isBoundedJson(request.outputSchema))
-  )
-    fail("configuration");
+  const outputSchema =
+    request.outputSchema === undefined
+      ? undefined
+      : structuredSchema(request.outputSchema);
+  const maxToolCalls = remaining.maxToolCalls;
   const body = JSON.stringify({
     model: request.model,
     max_tokens: remaining.maxOutputTokens,
@@ -319,21 +434,25 @@ function encodeRequest(request: ModelRequest, limit: number) {
     ...(tools.length > 0
       ? {
           tools,
-          ...(remaining.maxToolCalls === 0
-            ? { tool_choice: { type: "none" } }
-            : {}),
+          ...(maxToolCalls === 0 ? { tool_choice: { type: "none" } } : {}),
         }
       : {}),
-    ...(request.outputSchema !== undefined
+    ...(outputSchema !== undefined
       ? {
           output_config: {
-            format: { type: "json_schema", schema: request.outputSchema },
+            format: { type: "json_schema", schema: outputSchema },
           },
         }
       : {}),
   });
   if (new TextEncoder().encode(body).byteLength > limit) fail("configuration");
-  return { body, names, historyIds };
+  return {
+    body,
+    names,
+    historyIds,
+    maxToolCalls,
+    structured: outputSchema !== undefined,
+  };
 }
 
 function disposeBody(response: Response): void {
@@ -428,9 +547,7 @@ function normalizedUsage(value: unknown): Usage {
 
 function decodeResponse(
   value: unknown,
-  request: ModelRequest,
-  names: ReadonlySet<string>,
-  historyIds: ReadonlySet<string>,
+  encoded: ReturnType<typeof encodeRequest>,
 ): ModelResponse {
   if (
     !isRecord(value) ||
@@ -442,7 +559,7 @@ function decodeResponse(
     fail("invalid_response");
   const usage = normalizedUsage(value.usage);
   const calls: ToolCall[] = [];
-  const ids = new Set(historyIds);
+  const ids = new Set(encoded.historyIds);
   const texts: string[] = [];
   for (const block of value.content) {
     if (!isRecord(block)) fail("invalid_response");
@@ -451,7 +568,8 @@ function decodeResponse(
       texts.push(block.text);
     } else if (block.type === "tool_use") {
       const call = normalizedCall(block, "invalid_response");
-      if (ids.has(call.id) || !names.has(call.name)) fail("invalid_response");
+      if (ids.has(call.id) || !encoded.names.has(call.name))
+        fail("invalid_response");
       ids.add(call.id);
       calls.push(call);
     } else {
@@ -462,7 +580,7 @@ function decodeResponse(
   if (
     value.stop_reason === "tool_use" &&
     calls.length > 0 &&
-    request.remaining.maxToolCalls >= calls.length
+    encoded.maxToolCalls >= calls.length
   ) {
     // ModelResponse has no simultaneous text + calls form. Only calls cross this seam.
     return { kind: "tool_calls", calls, usage };
@@ -470,8 +588,7 @@ function decodeResponse(
   if (value.stop_reason !== "end_turn" || calls.length > 0)
     fail("unsupported_response");
   const text = texts.join("");
-  if (request.outputSchema === undefined)
-    return { kind: "message", content: text, usage };
+  if (!encoded.structured) return { kind: "message", content: text, usage };
   let output: unknown;
   try {
     output = JSON.parse(text);
@@ -584,6 +701,6 @@ export class AnthropicMessagesProvider implements ModelProvider {
     }
     const value = await readJson(response, this.#maxResponseBytes, signal);
     checkAbort(signal);
-    return decodeResponse(value, request, encoded.names, encoded.historyIds);
+    return decodeResponse(value, encoded);
   }
 }

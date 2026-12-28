@@ -152,7 +152,7 @@ describe("Anthropic Messages provider seam", () => {
     });
     if (result.kind !== "tool_calls") throw Error("expected calls");
     f.transport.mockImplementationOnce(async () => response([text("done")]));
-    const next = {
+    const next: ModelRequest = {
       ...request,
       messages: [
         ...request.messages,
@@ -230,6 +230,116 @@ describe("Anthropic Messages provider seam", () => {
     });
   });
 
+  it("uses the exact transmitted tool budget and output mode after async request mutation", async () => {
+    const noTools = {
+      ...request,
+      remaining: { ...request.remaining, maxToolCalls: 0 },
+    };
+    const f = fixture(() => {
+      noTools.remaining.maxToolCalls = 5;
+      return response([call()], "tool_use");
+    });
+    await expect(
+      f.provider.generate(noTools, { signal: signal() }),
+    ).rejects.toMatchObject({ kind: "unsupported_response" });
+    expect(transmitted(f).body.tool_choice).toEqual({ type: "none" });
+
+    const schema = {
+      type: "object",
+      properties: { answer: { type: "number" } },
+      required: ["answer"],
+      additionalProperties: false,
+    };
+    const structured: ModelRequest = { ...request, outputSchema: schema };
+    const g = fixture(() => {
+      delete structured.outputSchema;
+      return response([text('{"answer":5}')]);
+    });
+    expect(
+      await g.provider.generate(structured, { signal: signal() }),
+    ).toMatchObject({ content: { answer: 5 } });
+    expect(transmitted(g).body.output_config).toBeDefined();
+    const plain: ModelRequest = { ...request };
+    const h = fixture(() => {
+      plain.outputSchema = schema;
+      return response([text("plain reply")]);
+    });
+    expect(
+      await h.provider.generate(plain, { signal: signal() }),
+    ).toMatchObject({ content: "plain reply" });
+    expect(transmitted(h).body.output_config).toBeUndefined();
+  });
+
+  it("rejects unsupported output schemas before resolving credentials; preserves nested closed shapes", async () => {
+    const f = fixture(() => response([text("not sent")]));
+    const unsupported = [
+      { type: "object", properties: { answer: { type: "number" } } },
+      {
+        type: "object",
+        additionalProperties: false,
+        properties: { nested: { type: "object", additionalProperties: true } },
+      },
+      {
+        type: "object",
+        additionalProperties: false,
+        properties: { answer: { type: "number", minimum: 1 } },
+      },
+      {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          answer: { oneOf: [{ type: "string" }, { type: "number" }] },
+        },
+      },
+      { $ref: "https://example.invalid/schema" },
+      { type: "array", items: { type: "string" }, minItems: 2 },
+      { type: "string", "x-order": 1 },
+    ] as const;
+    for (const outputSchema of unsupported) {
+      await expect(
+        f.provider.generate({ ...request, outputSchema }, { signal: signal() }),
+      ).rejects.toMatchObject({ kind: "configuration", retryable: false });
+    }
+    expect(f.resolveCredential).not.toHaveBeenCalled();
+    expect(f.transport).not.toHaveBeenCalled();
+
+    const shape = z
+      .object({
+        rows: z.array(
+          z
+            .object({
+              name: z.string(),
+              value: z.union([z.string(), z.null()]),
+            })
+            .strict(),
+        ),
+      })
+      .strict();
+    const generated = z.toJSONSchema(shape);
+    const original = JSON.stringify(generated);
+    const value = { rows: [{ name: "fixture", value: null }] };
+    const g = fixture(() => response([text(JSON.stringify(value))]));
+    expect(
+      await g.provider.generate(
+        { ...request, outputSchema: generated as never },
+        { signal: signal() },
+      ),
+    ).toMatchObject({ content: value });
+    expect(JSON.stringify(generated)).toBe(original);
+    const sent = transmitted(g).body.output_config.format.schema;
+    expect(sent).not.toHaveProperty("$schema");
+    expect(sent).toMatchObject({
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        rows: {
+          type: "array",
+          items: { type: "object", additionalProperties: false },
+        },
+      },
+    });
+  });
+
   it("executes a real public runtime tool roundtrip without vendor code in the agent", async () => {
     const add = defineTool({
       name: "add",
@@ -263,7 +373,9 @@ describe("Anthropic Messages provider seam", () => {
       agents: [agent],
       store: createInMemoryRuntimeStore(),
     });
-    const session = await runtime.createSession({ agentId: agent.id });
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", agent.id),
+    });
     const result = await runtime.runTurn({
       sessionId: session.id,
       input: { a: 2, b: 3 },
