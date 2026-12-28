@@ -242,3 +242,17 @@ export function defineTool<TInput, TOutput>(
 
   return Object.freeze({ ...captured, execute });
 }
+
+export { createTerminalTool, TerminalToolError } from "./terminal.js";
+export type {
+  IsolatedTerminalBoundary,
+  IsolatedTerminalProcess,
+  TerminalAuthorizationRequest,
+  TerminalCommandRule,
+  TerminalInvocation,
+  TerminalExit,
+  TerminalExecutionIdentity,
+  TerminalOutputSink,
+  TerminalResult,
+  TerminalToolConfig,
+} from "./terminal.js";
