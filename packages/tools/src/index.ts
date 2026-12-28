@@ -7,6 +7,17 @@ import type {
 } from "@remcod/protocol";
 import { z } from "zod";
 
+export { createInMemoryTaskPlanTools } from "./task-plan.js";
+export type {
+  CreateTaskPlanInput,
+  InMemoryTaskPlanOptions,
+  ListTaskPlanInput,
+  NewPlanTask,
+  TaskPlanResult,
+  TaskPlanTools,
+  UpdateTaskPlanInput,
+} from "./task-plan.js";
+
 export type ToolRisk = "read" | "draft" | "write" | "privileged";
 
 export interface ToolExecutionContext {
