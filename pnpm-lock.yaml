@@ -36,6 +36,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  packages/computer:
+    dependencies:
+      zod:
+        specifier: 4.5.4
+        version: 4.5.4
+
   packages/core:
     dependencies:
       "@remcod/protocol":
