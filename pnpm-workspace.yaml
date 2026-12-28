@@ -3,6 +3,7 @@ packages:
   - packages/core
   - packages/runtime
   - packages/model-router
+  - packages/providers
   - packages/tools
   - packages/testing
   - packages/sdk

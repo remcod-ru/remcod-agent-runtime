@@ -1,0 +1,38 @@
+{
+  "name": "@remcod/providers",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/remcod-ru/remcod-agent-runtime.git",
+    "directory": "packages/providers"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "NOTICE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run src",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@remcod/core": "workspace:*",
+    "@remcod/model-router": "workspace:*",
+    "@remcod/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@remcod/runtime": "workspace:*",
+    "@remcod/tools": "workspace:*",
+    "zod": "4.5.4"
+  }
+}
