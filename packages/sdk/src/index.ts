@@ -78,3 +78,16 @@ export type {
 } from "@remcod/tools";
 
 export { z } from "zod";
+
+export { createTerminalTool, TerminalToolError } from "@remcod/tools";
+export type {
+  IsolatedTerminalBoundary,
+  IsolatedTerminalProcess,
+  TerminalAuthorizationRequest,
+  TerminalCommandRule,
+  TerminalInvocation,
+  TerminalExit,
+  TerminalOutputSink,
+  TerminalResult,
+  TerminalToolConfig,
+} from "@remcod/tools";

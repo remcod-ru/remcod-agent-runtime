@@ -85,6 +85,11 @@ normalized `z.output<OutputSchema>`.
 without a representable JSON output side, and validates input/output around the
 implementation. Phase 1 runtime executes only `read` and `draft` risks.
 
+The optional privileged `createTerminalTool` composes a scoped terminal tool
+with a trusted isolated-process driver and explicit authorization. It is not
+executable through the current runtime policy gate. See the [terminal tool
+contract](./terminal-tool.md) for limitations and driver requirements.
+
 ## Runtime
 
 ```ts
