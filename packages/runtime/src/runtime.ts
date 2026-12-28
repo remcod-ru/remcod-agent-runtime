@@ -200,18 +200,44 @@ function snapshotAgent(definition: AgentDefinition): SnapshotAgent {
       false,
     );
   }
-  const tools = Object.freeze([...(definition.tools ?? [])]);
   const names = new Set<string>();
-  for (const tool of tools) {
-    if (names.has(tool.name)) {
-      throw new RuntimeFailure(
-        "VALIDATION_FAILED",
-        `Duplicate tool definition: ${tool.name}`,
-        false,
-      );
-    }
-    names.add(tool.name);
-  }
+  const tools = Object.freeze(
+    (definition.tools ?? []).map((tool) => {
+      // TypeScript's structural tool contract is also callable from JS; do not
+      // trust mutable definitions or treat an unrecognized risk as read-only.
+      const risk = tool.risk;
+      if (
+        risk !== "read" &&
+        risk !== "draft" &&
+        risk !== "write" &&
+        risk !== "privileged"
+      ) {
+        throw new RuntimeFailure(
+          "VALIDATION_FAILED",
+          "Tool risk must be read, draft, write or privileged",
+          false,
+        );
+      }
+      const name = tool.name;
+      if (names.has(name)) {
+        throw new RuntimeFailure(
+          "VALIDATION_FAILED",
+          `Duplicate tool definition: ${name}`,
+          false,
+        );
+      }
+      names.add(name);
+      return Object.freeze({
+        name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        outputSchema: tool.outputSchema,
+        risk,
+        timeoutMs: tool.timeoutMs,
+        execute: tool.execute,
+      });
+    }),
+  );
   return Object.freeze({
     ...definition,
     model: Object.freeze({ ...definition.model }),
