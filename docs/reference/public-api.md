@@ -121,6 +121,10 @@ optional output, and aggregate usage.
 
 The supplied `agents` array is an explicit immutable registry. Duplicate IDs and
 unknown session agent IDs fail closed; there is no global or environment registry.
+The runtime also validates each registered tool risk and snapshots its tool definition.
+Changing a caller-owned tool object after registration cannot downgrade its risk or
+replace its execute function. This protects the composition boundary, not the execution
+of untrusted plugin code; schemas and executable adapters must still be trusted.
 
 ## Store seam
 
