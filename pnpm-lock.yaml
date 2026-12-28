@@ -123,6 +123,15 @@ importers:
         specifier: 4.5.4
         version: 4.5.4
 
+  packages/workspace-tools:
+    dependencies:
+      "@remcod/tools":
+        specifier: workspace:*
+        version: link:../tools
+      zod:
+        specifier: 4.5.4
+        version: 4.5.4
+
 packages:
   "@babel/helper-string-parser@7.29.7":
     resolution:
