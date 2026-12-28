@@ -63,6 +63,28 @@ importers:
         specifier: 4.5.4
         version: 4.5.4
 
+  packages/providers:
+    dependencies:
+      "@remcod/core":
+        specifier: workspace:*
+        version: link:../core
+      "@remcod/model-router":
+        specifier: workspace:*
+        version: link:../model-router
+      "@remcod/protocol":
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      "@remcod/runtime":
+        specifier: workspace:*
+        version: link:../runtime
+      "@remcod/tools":
+        specifier: workspace:*
+        version: link:../tools
+      zod:
+        specifier: 4.5.4
+        version: 4.5.4
+
   packages/runtime:
     dependencies:
       "@remcod/core":
