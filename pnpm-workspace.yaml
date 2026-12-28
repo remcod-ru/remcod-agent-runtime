@@ -4,6 +4,7 @@ packages:
   - packages/runtime
   - packages/model-router
   - packages/tools
+  - packages/mcp
   - packages/testing
   - packages/sdk
   - apps/*

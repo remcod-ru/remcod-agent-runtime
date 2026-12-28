@@ -36,7 +36,28 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  examples/mcp-agent:
+    dependencies:
+      "@remcod/mcp":
+        specifier: workspace:*
+        version: link:../../packages/mcp
+      "@remcod/sdk":
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   packages/core:
+    dependencies:
+      "@remcod/protocol":
+        specifier: workspace:*
+        version: link:../protocol
+      "@remcod/tools":
+        specifier: workspace:*
+        version: link:../tools
+      zod:
+        specifier: 4.5.4
+        version: 4.5.4
+
+  packages/mcp:
     dependencies:
       "@remcod/protocol":
         specifier: workspace:*
