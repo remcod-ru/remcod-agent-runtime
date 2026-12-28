@@ -234,7 +234,7 @@ function snapshotAgent(definition: AgentDefinition): SnapshotAgent {
         outputSchema: tool.outputSchema,
         risk,
         timeoutMs: tool.timeoutMs,
-        execute: tool.execute,
+        execute: tool.execute.bind(tool),
       });
     }),
   );

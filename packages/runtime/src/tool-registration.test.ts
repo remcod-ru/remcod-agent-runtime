@@ -8,9 +8,18 @@ import { z } from "zod";
 import { createInMemoryRuntimeStore, createRuntime } from "./index.js";
 
 function fixture(tool: AnyTool) {
+  let generated = false;
   const provider: ModelProvider = {
     id: "local-test",
     async generate() {
+      if (generated) {
+        return {
+          kind: "message",
+          content: "done",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        };
+      }
+      generated = true;
       return {
         kind: "tool_calls",
         calls: [
@@ -53,6 +62,39 @@ function rawTool(risk: AnyTool["risk"], calls: { count: number }): AnyTool {
 }
 
 describe("runtime tool registry", () => {
+  it("preserves a trusted class-based tool's receiver and captured method", async () => {
+    class StatefulTool implements AnyTool {
+      readonly name = "synthetic";
+      readonly description = "Synthetic stateful test";
+      readonly inputSchema = z.object({}).strict();
+      readonly outputSchema = z.literal("ok");
+      readonly risk = "read" as const;
+      readonly timeoutMs = 1000;
+      #calls = 0;
+      get calls() {
+        return this.#calls;
+      }
+      async execute() {
+        this.#calls += 1;
+        return "ok";
+      }
+    }
+    const tool = new StatefulTool();
+    const runtime = fixture(tool);
+    Object.assign(tool, {
+      execute: async () => {
+        throw new Error("must not run");
+      },
+    });
+    const session = await runtime.createSession({
+      agentId: createId("AgentId", "test"),
+    });
+    await expect(
+      runtime.runTurn({ sessionId: session.id, input: "test" }),
+    ).resolves.toMatchObject({ output: "done" });
+    expect(tool.calls).toBe(1);
+  });
+
   it("rejects structurally supplied unknown risk before model execution", () => {
     const calls = { count: 0 };
     expect(() => fixture(rawTool("unknown" as AnyTool["risk"], calls))).toThrow(
